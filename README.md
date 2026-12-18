@@ -69,7 +69,9 @@ source ~/.nvm/nvm.sh && nvm use 22 >/dev/null \
 
 (`nvm: command not found` と出たら、先に `curl -so- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && source ~/.nvm/nvm.sh && nvm install 22`)
 
-初回は、完了したときに出る `SiteUrl` を wakalabo-apps の `shared/apps.ts` に登録し、wakalabo-apps をデプロイし直してください (W-SSO でログインしたあと、このアプリに戻れるようにするため)。
+- 独自ドメイン `eventor.wakalabo.net` と証明書 (us-east-1 の ACM) は `infra/cdk.json` の context に書いてあります
+- 初回だけ、お名前.com の DNS に CNAME を追加します: ホスト名 `eventor` → `Eventor.CloudFrontDomain` の値
+- wakalabo-apps の `shared/apps.ts` には `https://eventor.wakalabo.net` で登録済みです (W-SSO はここにしかログイン後に戻らない)
 
 ## 開発
 

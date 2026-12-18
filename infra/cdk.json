@@ -1,4 +1,7 @@
 {
   "app": "npx tsx bin/app.ts",
-  "context": {}
+  "context": {
+    "domainName": "eventor.wakalabo.net",
+    "certificateArn": "arn:aws:acm:us-east-1:812114845293:certificate/0ed55944-ea26-4079-a491-3c36313ece9c"
+  }
 }
