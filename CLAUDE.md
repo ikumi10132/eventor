@@ -88,7 +88,7 @@ Constraints for each level:
   入口はイベント名を entranceTaps 回 (3〜10) 続けてタップ (画面に入力欄は出さない)。間違いは 15 分に 5 回まで (送り元ごと)。
   **画面のコード (JS) は誰でも読めるので、実在の人の名前やイベントの中身を例 (placeholder など) に書かない**
 - 画像: 画面で縮小して JPEG にし (位置情報も消える)、署名付き POST で非公開の S3 に直接送る。CloudFront の /img/* から配る。src は /img/<イベント>/<乱数>.jpg だけ受け付ける
-- AI で下書き: Amazon Bedrock (bedrock-mantle) の Claude Sonnet 5.5。api/src/ai.ts・ai-jobs.ts・ai-worker.ts は kakeibo / mytask と同じファイル (アプリごとの中身は ai-tasks.ts)。
+- AI で下書き: Amazon Bedrock (bedrock-mantle) の Claude Sonnet 5.5。モデル ID はルーティング付き (global. → au. → なし の順に試す。cdk の -c aiRouting=au で au. を先に。Sydney ではリージョン内だけでは Sonnet 5.5 を動かせない)。api/src/ai.ts・ai-jobs.ts・ai-worker.ts は kakeibo / mytask と同じファイル (アプリごとの中身は ai-tasks.ts)。
   API Gateway は 30 秒で切れるので、API は依頼 (PK = AIJOB) を保存してワーカー Lambda を非同期で起動し、画面が数秒ごとに取りに来る。1 人 1 日 20 回 (PK = AIUSE)。W-SSO の人だけ (編集用リンクでは使えない)。
   AI の答えは保存せず、sanitizeDraft (保存と同じ決まり) で整えて編集画面に入れるだけ。画像・ボタン (URL) は作らせない
 - 画面: 管理画面のトップ (イベント一覧) は以前の UI (web/src/classic.css、.classic の中だけに効く)。編集画面は Material Design (styles.css)。色の線などの飾りは付けない

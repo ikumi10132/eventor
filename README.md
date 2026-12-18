@@ -85,7 +85,10 @@ source ~/.nvm/nvm.sh && nvm use 22 >/dev/null \
 
 ### AI を使う前に (初回だけ)
 
-AWS コンソールで Amazon Bedrock を開き (リージョンは アジアパシフィック (シドニー))、「Model access」で **Claude Sonnet 5.5** を使えるようにします。
+1. AWS マネジメントコンソールで **Amazon Bedrock** を開く (リージョンはプロジェクトで決まっているので選ばなくてよい。AWS Settings > View all projects > Overview > Additional Info > Region で確かめられる)
+2. 左のメニューの「モデル」で **Claude Sonnet 5.5** と **Claude Sonnet 5** (断られたときの予備) を開き、利用の申請やフォームが出たら済ませる。「ワークベンチ」で返事が来れば使える (eventor・家計簿・MyTask! で共通なので、どれかで済ませていれば不要)
+   Sydney (ap-southeast-2) ではリージョン内だけでは動かせないため、アプリは「グローバル」の振り分け (割増なし) で呼ぶ。オーストラリア内だけで動かしたいときは、デプロイのコマンドの `cdk deploy` に `-c aiRouting=au` を付ける (約 1 割高)
+
 使えるようになるまでは、「AI で下書き」を押すと「AI でエラーが発生しました」と出ます (CloudWatch Logs の `AiWorker` のログに理由が出ます)。
 
 ## 開発
