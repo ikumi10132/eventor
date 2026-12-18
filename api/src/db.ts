@@ -1,32 +1,44 @@
 // DynamoDB (1 つのテーブル)。
 // - イベント: PK = EVENT, SK = <id>
-// - 公開ページの鍵 → イベント: PK = KEY, SK = <key>
-// - 合言葉の間違いの回数: PK = FAIL, SK = <key>#<送り元のハッシュ> (ttl で自動的に消える)
+// - 見るリンクの鍵 → イベント: PK = KEY, SK = <key>
+// - 編集用リンクの鍵 → イベント: PK = EDIT, SK = <editKey>
+// - 合言葉・パスコードの間違いの回数: PK = FAIL, SK = <鍵>#<送り元のハッシュ> (ttl で自動的に消える)
 import { createHash } from 'node:crypto';
 import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { FAIL_WINDOW_SEC, hashPassphrase, newId, newKey } from './logic.js';
-import type { EventInput, EventItem } from './types.js';
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { FAIL_WINDOW_SEC, hashSecret, newId, newKey } from './logic.js';
+import type { EventInput, EventItem, HiddenPageInput, HiddenPageItem } from './types.js';
 
 const TABLE = process.env.TABLE_NAME ?? 'eventor';
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 
-/** 保存している形 (合言葉はハッシュだけ) */
-interface Stored extends Omit<EventItem, 'hasPassphrase'> {
+/** 保存している隠しページ (合言葉はハッシュだけ) */
+export interface StoredPage extends Omit<HiddenPageInput, 'passphrase'> {
   passHash?: string;
 }
 
-const toItem = (s: Stored): EventItem => {
-  const { passHash, ...rest } = s;
-  return { ...rest, hasPassphrase: !!passHash };
-};
+/** 保存している形 */
+export interface Stored extends Omit<EventItem, 'hasEditPasscode' | 'hiddenPages'> {
+  hiddenPages: StoredPage[];
+  editPassHash?: string;
+}
+
+/** 画面に返す形 (ハッシュは返さない) */
+export function toItem(s: Stored): EventItem {
+  const { editPassHash, hiddenPages, ...rest } = s;
+  return {
+    ...rest,
+    hasEditPasscode: !!editPassHash,
+    hiddenPages: hiddenPages.map(({ passHash, ...p }): HiddenPageItem => ({ ...p, hasPassphrase: !!passHash })),
+  };
+}
 
 const strip = (item: Record<string, unknown>) => {
-  const { PK: _pk, SK: _sk, ...rest } = item;
+  const { PK: _pk, SK: _sk, createdBy: _c, ...rest } = item;
   return rest as unknown as Stored;
 };
 
-export async function listEvents(): Promise<EventItem[]> {
+export async function listEvents(): Promise<Stored[]> {
   const out: Stored[] = [];
   let start: Record<string, unknown> | undefined;
   do {
@@ -36,141 +48,148 @@ export async function listEvents(): Promise<EventItem[]> {
     out.push(...(res.Items ?? []).map(strip));
     start = res.LastEvaluatedKey;
   } while (start);
-  return out.map(toItem).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+  return out.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
 
-async function getStored(id: string): Promise<Stored | undefined> {
+export async function getEvent(id: string): Promise<Stored | undefined> {
   const res = await doc.send(new GetCommand({ TableName: TABLE, Key: { PK: 'EVENT', SK: id } }));
   return res.Item ? strip(res.Item) : undefined;
 }
 
-export const getEvent = async (id: string) => {
-  const s = await getStored(id);
-  return s && toItem(s);
-};
-
-/** 公開ページの鍵からイベントを引く (合言葉のハッシュも含む。API の外には出さない) */
-export async function eventByKey(key: string): Promise<Stored | undefined> {
-  const link = await doc.send(new GetCommand({ TableName: TABLE, Key: { PK: 'KEY', SK: key } }));
+/** リンクの鍵からイベントを引く。作り直す前の古い鍵は使えない */
+export async function eventByLink(kind: 'KEY' | 'EDIT', key: string): Promise<Stored | undefined> {
+  const link = await doc.send(new GetCommand({ TableName: TABLE, Key: { PK: kind, SK: key } }));
   const id = link.Item?.eventId as string | undefined;
   if (!id) return undefined;
-  const s = await getStored(id);
-  return s?.key === key ? s : undefined; // 作り直す前の古い鍵は使えない
+  const s = await getEvent(id);
+  if (!s) return undefined;
+  return (kind === 'KEY' ? s.key : s.editKey) === key ? s : undefined;
 }
 
-export async function createEvent(input: EventInput, by: string): Promise<EventItem> {
+/** 新しい隠しページの一覧に、合言葉のハッシュを付ける (合言葉を送らなかったページは、今の合言葉のまま) */
+function withPassHashes(pages: HiddenPageInput[], current: StoredPage[]): StoredPage[] {
+  return pages.map(({ passphrase, ...p }) => {
+    const passHash = passphrase !== undefined ? hashSecret(passphrase) : current.find((c) => c.id === p.id)?.passHash;
+    return { ...p, ...(passHash ? { passHash } : {}) };
+  });
+}
+
+const put = (s: Stored) => ({ TableName: TABLE, Item: { PK: 'EVENT', SK: s.id, ...s } });
+
+export async function createEvent(input: EventInput, by: string): Promise<Stored> {
   const now = new Date().toISOString();
-  const { passphrase, ...rest } = input;
-  const s: Stored = { ...rest, id: newId(), key: newKey(), createdAt: now, updatedAt: now, ...(passphrase ? { passHash: hashPassphrase(passphrase) } : {}) };
+  const s: Stored = {
+    ...input,
+    id: newId(),
+    key: newKey(),
+    editKey: newKey(),
+    hiddenPages: withPassHashes(input.hiddenPages, []),
+    createdAt: now,
+    updatedAt: now,
+  };
   await doc.send(
     new TransactWriteCommand({
       TransactItems: [
-        { Put: { TableName: TABLE, Item: { PK: 'EVENT', SK: s.id, ...s, createdBy: by }, ConditionExpression: 'attribute_not_exists(PK)' } },
+        { Put: { ...put(s), Item: { ...put(s).Item, createdBy: by }, ConditionExpression: 'attribute_not_exists(PK)' } },
         { Put: { TableName: TABLE, Item: { PK: 'KEY', SK: s.key, eventId: s.id }, ConditionExpression: 'attribute_not_exists(PK)' } },
+        { Put: { TableName: TABLE, Item: { PK: 'EDIT', SK: s.editKey, eventId: s.id }, ConditionExpression: 'attribute_not_exists(PK)' } },
       ],
     }),
   );
-  return toItem(s);
+  return s;
 }
 
-export async function updateEvent(id: string, input: EventInput): Promise<EventItem | undefined> {
-  const cur = await getStored(id);
-  if (!cur) return undefined;
-  const { passphrase, ...rest } = input;
-  let passHash = cur.passHash;
-  if (passphrase !== undefined) passHash = passphrase ? hashPassphrase(passphrase) : undefined;
-  const next: Stored = { ...cur, ...rest, updatedAt: new Date().toISOString(), passHash };
-  if (!passHash) delete next.passHash;
-  await doc.send(
-    new UpdateCommand({
-      TableName: TABLE,
-      Key: { PK: 'EVENT', SK: id },
-      UpdateExpression:
-        'SET title = :title, #date = :date, meetTime = :meetTime, meetPlace = :meetPlace, mapUrl = :mapUrl, blocks = :blocks, ' +
-        'secretTitle = :secretTitle, secretBlocks = :secretBlocks, updatedAt = :updatedAt' +
-        (passHash ? ', passHash = :passHash' : ' REMOVE passHash'),
-      ConditionExpression: 'attribute_exists(PK)',
-      ExpressionAttributeNames: { '#date': 'date' },
-      ExpressionAttributeValues: {
-        ':title': next.title,
-        ':date': next.date,
-        ':meetTime': next.meetTime,
-        ':meetPlace': next.meetPlace,
-        ':mapUrl': next.mapUrl,
-        ':blocks': next.blocks,
-        ':secretTitle': next.secretTitle,
-        ':secretBlocks': next.secretBlocks,
-        ':updatedAt': next.updatedAt,
-        ...(passHash ? { ':passHash': passHash } : {}),
-      },
-    }),
-  );
-  return toItem(next);
+/**
+ * 内容を直す。リンクの鍵と編集パスコードは変えない。
+ * updatedAt が読んだときと同じときだけ書く (2 人が同時に直したとき、後から保存した人の変更で前の人の変更を消さないように)
+ */
+export async function updateEvent(cur: Stored, input: EventInput, expectedUpdatedAt?: string): Promise<Stored> {
+  const next: Stored = { ...cur, ...input, hiddenPages: withPassHashes(input.hiddenPages, cur.hiddenPages), updatedAt: new Date().toISOString() };
+  try {
+    await doc.send(
+      new PutCommand({
+        ...put(next),
+        ConditionExpression: 'attribute_exists(PK) AND updatedAt = :u',
+        ExpressionAttributeValues: { ':u': expectedUpdatedAt ?? cur.updatedAt },
+      }),
+    );
+  } catch (e) {
+    if (e instanceof ConditionalCheckFailedException) throw new ConflictError();
+    throw e;
+  }
+  return next;
 }
 
-/** 公開ページのリンクを作り直す (古いリンクは開けなくなる) */
-export async function renewKey(id: string): Promise<EventItem | undefined> {
-  const cur = await getStored(id);
-  if (!cur) return undefined;
+export class ConflictError extends Error {
+  constructor() {
+    super('ほかの人が先に保存しました。画面を開き直してから、もう一度直してください');
+  }
+}
+
+export async function setEditPasscode(cur: Stored, passcode: string | null): Promise<Stored> {
+  const next: Stored = { ...cur, updatedAt: new Date().toISOString() };
+  if (passcode) next.editPassHash = hashSecret(passcode);
+  else delete next.editPassHash;
+  await doc.send(new PutCommand({ ...put(next), ConditionExpression: 'attribute_exists(PK)' }));
+  return next;
+}
+
+/** リンクを作り直す (古いリンクは開けなくなる) */
+export async function renewLink(cur: Stored, kind: 'KEY' | 'EDIT'): Promise<Stored> {
   const key = newKey();
+  const old = kind === 'KEY' ? cur.key : cur.editKey;
+  const next: Stored = { ...cur, ...(kind === 'KEY' ? { key } : { editKey: key }), updatedAt: new Date().toISOString() };
   await doc.send(
     new TransactWriteCommand({
       TransactItems: [
-        { Update: { TableName: TABLE, Key: { PK: 'EVENT', SK: id }, UpdateExpression: 'SET #k = :k', ExpressionAttributeNames: { '#k': 'key' }, ExpressionAttributeValues: { ':k': key } } },
-        { Put: { TableName: TABLE, Item: { PK: 'KEY', SK: key, eventId: id }, ConditionExpression: 'attribute_not_exists(PK)' } },
-        { Delete: { TableName: TABLE, Key: { PK: 'KEY', SK: cur.key } } },
+        { Put: { ...put(next), ConditionExpression: 'attribute_exists(PK)' } },
+        { Put: { TableName: TABLE, Item: { PK: kind, SK: key, eventId: cur.id }, ConditionExpression: 'attribute_not_exists(PK)' } },
+        { Delete: { TableName: TABLE, Key: { PK: kind, SK: old } } },
       ],
     }),
   );
-  return toItem({ ...cur, key });
+  return next;
 }
 
-export async function deleteEvent(id: string): Promise<void> {
-  const cur = await getStored(id);
-  if (!cur) return;
+export async function deleteEvent(cur: Stored): Promise<void> {
   await doc.send(
     new TransactWriteCommand({
       TransactItems: [
-        { Delete: { TableName: TABLE, Key: { PK: 'EVENT', SK: id } } },
+        { Delete: { TableName: TABLE, Key: { PK: 'EVENT', SK: cur.id } } },
         { Delete: { TableName: TABLE, Key: { PK: 'KEY', SK: cur.key } } },
+        { Delete: { TableName: TABLE, Key: { PK: 'EDIT', SK: cur.editKey } } },
       ],
     }),
   );
 }
 
-// ---------- 合言葉の間違いの回数 ----------
+// ---------- 合言葉・パスコードの間違いの回数 ----------
 
 /** 送り元 (IP アドレス) はそのまま残さず、ハッシュにする */
-const failSk = (key: string, source: string) => `${key}#${createHash('sha256').update(source).digest('base64url').slice(0, 16)}`;
+const failSk = (scope: string, source: string) => `${scope}#${createHash('sha256').update(source).digest('base64url').slice(0, 16)}`;
 
-export async function failCount(key: string, source: string, now = Date.now()): Promise<number> {
-  const res = await doc.send(new GetCommand({ TableName: TABLE, Key: { PK: 'FAIL', SK: failSk(key, source) } }));
+export async function failCount(scope: string, source: string, now = Date.now()): Promise<number> {
+  const res = await doc.send(new GetCommand({ TableName: TABLE, Key: { PK: 'FAIL', SK: failSk(scope, source) } }));
   const item = res.Item;
   if (!item || (item.ttl as number) * 1000 < now) return 0;
   return (item.count as number) ?? 0;
 }
 
-export async function recordFail(key: string, source: string, now = Date.now()): Promise<void> {
+export async function recordFail(scope: string, source: string, now = Date.now()): Promise<void> {
   const nowSec = Math.floor(now / 1000);
-  const Key = { PK: 'FAIL', SK: failSk(key, source) };
-  try {
-    // 期限内なら数を足す
-    await doc.send(
-      new UpdateCommand({
-        TableName: TABLE,
-        Key,
-        UpdateExpression: 'SET #c = if_not_exists(#c, :zero) + :one, #ttl = if_not_exists(#ttl, :ttl)',
-        ConditionExpression: 'attribute_not_exists(#ttl) OR #ttl >= :now',
-        ExpressionAttributeNames: { '#c': 'count', '#ttl': 'ttl' },
-        ExpressionAttributeValues: { ':zero': 0, ':one': 1, ':ttl': nowSec + FAIL_WINDOW_SEC, ':now': nowSec },
-      }),
-    );
-  } catch (e) {
-    if (!(e instanceof ConditionalCheckFailedException)) throw e;
-    // 期限が過ぎていた (TTL で消えるのは遅れることがある) ので、1 回目から数え直す
-    await doc.send(new PutCommand({ TableName: TABLE, Item: { ...Key, count: 1, ttl: nowSec + FAIL_WINDOW_SEC } }));
-  }
+  const Key = { PK: 'FAIL', SK: failSk(scope, source) };
+  const cur = await doc.send(new GetCommand({ TableName: TABLE, Key }));
+  const alive = cur.Item && (cur.Item.ttl as number) >= nowSec;
+  // 期限が過ぎていたら (TTL で消えるのは遅れることがある) 1 回目から数え直す
+  await doc.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: { ...Key, count: alive ? (cur.Item!.count as number) + 1 : 1, ttl: alive ? (cur.Item!.ttl as number) : nowSec + FAIL_WINDOW_SEC },
+    }),
+  );
 }
 
-export const clearFails = (key: string, source: string) =>
-  doc.send(new DeleteCommand({ TableName: TABLE, Key: { PK: 'FAIL', SK: failSk(key, source) } }));
+export const clearFails = (scope: string, source: string) =>
+  doc.send(new DeleteCommand({ TableName: TABLE, Key: { PK: 'FAIL', SK: failSk(scope, source) } }));
+
+export { newId };

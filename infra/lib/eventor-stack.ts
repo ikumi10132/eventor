@@ -76,6 +76,17 @@ export class EventorStack extends cdk.Stack {
     });
 
     // ---------- API ----------
+    // 画像 (S3、非公開)。画面から署名付き POST で直接アップロードし、CloudFront の /img/* から配る。
+    // イベントを消しても画像は残す設定にはせず、スタックを消すときは画像も消す
+    const imageBucket = new s3.Bucket(this, 'ImageBucket', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+      // 画面からのアップロード (POST) だけを受け付ける。署名付きなので、ほかの人は置けない
+      cors: [{ allowedMethods: [s3.HttpMethods.POST], allowedOrigins: ['*'], allowedHeaders: ['*'], maxAge: 3600 }],
+    });
+
     const fn = new nodejs.NodejsFunction(this, 'ApiFunction', {
       entry: path.join(root, 'api/src/handler.ts'),
       projectRoot: root,
@@ -86,12 +97,15 @@ export class EventorStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(15),
       environment: {
         TABLE_NAME: table.tableName,
+        IMAGE_BUCKET: imageBucket.bucketName,
         NODE_OPTIONS: '--enable-source-maps',
       },
       bundling: { minify: true, sourceMap: true, externalModules: [] },
       logGroup: new logs.LogGroup(this, 'ApiLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY }),
     });
     table.grantReadWriteData(fn);
+    // 署名付き POST を作るため (アップロードは画面から直接。/img/ の下だけ)
+    imageBucket.grantPut(fn, 'img/*');
     // 家計簿: 割り勘にした明細に印を付け、相手の家計簿に負担分を作る (明細とカテゴリーの読み書きだけ)。
     // Query は相手のカテゴリーの一覧を読むため (同じ名前のカテゴリーを探す)
     const authorizer = new HttpJwtAuthorizer('WssoAuthorizer', `https://cognito-idp.${this.region}.amazonaws.com/${wssoPoolId}`, {
@@ -123,9 +137,16 @@ export class EventorStack extends cdk.Stack {
     api.addRoutes({ path: '/api/events/{id}', methods: [GET, PUT, DELETE], integration });
     api.addRoutes({ path: '/api/events/{id}/renew-link', methods: [POST], integration });
     // イベントのページ (ログイン不要。鍵は推測できない乱数。合言葉の間違いは 15 分に 5 回まで)
+    api.addRoutes({ path: '/api/events/{id}/images', methods: [POST], integration });
+    api.addRoutes({ path: '/api/events/{id}/edit-passcode', methods: [PUT], integration });
+    // 見るページ (ログイン不要。鍵は推測できない乱数。合言葉の間違いは 15 分に 5 回まで)
     const none = new apigw.HttpNoneAuthorizer();
     api.addRoutes({ path: '/api/p/{key}', methods: [GET], integration, authorizer: none });
     api.addRoutes({ path: '/api/p/{key}/unlock', methods: [POST], integration, authorizer: none });
+    // 編集用リンク (ログイン不要。編集パスコードが必要。間違いは 15 分に 5 回まで)
+    api.addRoutes({ path: '/api/edit/{key}', methods: [PUT], integration, authorizer: none });
+    api.addRoutes({ path: '/api/edit/{key}/open', methods: [POST], integration, authorizer: none });
+    api.addRoutes({ path: '/api/edit/{key}/images', methods: [POST], integration, authorizer: none });
     const stage = api.defaultStage?.node.defaultChild as apigw.CfnStage;
     stage.defaultRouteSettings = { throttlingBurstLimit: 20, throttlingRateLimit: 10 };
     // 操作のログ (誰が・どの操作を・結果・応答時間)。apps.wakalabo.net の「ログ」で見る (90 日で消える)
@@ -138,12 +159,27 @@ export class EventorStack extends cdk.Stack {
 
     const apiDomain = cdk.Fn.select(2, cdk.Fn.split('/', api.apiEndpoint)); // https://xxx.execute-api... → xxx.execute-api...
     // 応答ヘッダー: CSP (動かしてよいスクリプト・通信してよい相手) と安全のためのヘッダー (infra/lib/csp.ts)
-    const securityHeaders = securityHeadersPolicy(this, 'SecurityHeaders', { distDir: path.join(root, 'web/dist'), region: this.region });
+    // CSP: 画像のアップロード先 (S3) にも通信する
+    const securityHeaders = securityHeadersPolicy(this, 'SecurityHeaders', {
+      distDir: path.join(root, 'web/dist'),
+      region: this.region,
+      connect: [`https://${imageBucket.bucketRegionalDomainName}`],
+    });
+    // 画面の URL (/e/<key>・/edit/<key> など) は index.html を返す。
+    // CloudFront の errorResponses (403/404 → index.html) は /api/* の答えまで置き換えてしまい、
+    // 「合言葉が違う (403)」などが画面に届かなくなるので使わない。拡張子のない画面の URL だけをここで振り替える
+    const spaRouting = new cloudfront.Function(this, 'SpaRouting', {
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      code: cloudfront.FunctionCode.fromInline(
+        "function handler(event) { var r = event.request; if (r.uri.indexOf('.') === -1) { r.uri = '/index.html'; } return r; }",
+      ),
+    });
     const distribution = new cloudfront.Distribution(this, 'Distribution', {
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(siteBucket),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
         responseHeadersPolicy: securityHeaders,
+        functionAssociations: [{ function: spaRouting, eventType: cloudfront.FunctionEventType.VIEWER_REQUEST }],
       },
       additionalBehaviors: {
         '/api/*': {
@@ -153,9 +189,15 @@ export class EventorStack extends cdk.Stack {
           cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
           originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
         },
+        // 画像 (変わらないので長くキャッシュする)
+        '/img/*': {
+          origin: origins.S3BucketOrigin.withOriginAccessControl(imageBucket),
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+          responseHeadersPolicy: securityHeaders,
+        },
       },
       defaultRootObject: 'index.html',
-      errorResponses: [403, 404].map((httpStatus) => ({ httpStatus, responseHttpStatus: 200, responsePagePath: '/index.html' })),
       priceClass: cloudfront.PriceClass.PRICE_CLASS_200,
       ...(props.domainName &&
         props.certificateArn && {

@@ -5,55 +5,110 @@ export interface Team {
   members: string[];
 }
 
-/** イベントのページに並べる項目 */
+export interface TimelineItem {
+  /** HH:MM (空でもよい) */
+  time: string;
+  text: string;
+}
+
+/** ページに並べる部品 */
 export type Block =
+  /** 大きな見出し */
+  | { type: 'heading'; id: string; text: string; size: 'l' | 'm' }
   /** 見出しと文章 (ゲームのルールなど) */
   | { type: 'section'; id: string; title: string; body: string }
   /** チーム分け */
-  | { type: 'teams'; id: string; title: string; teams: Team[] };
+  | { type: 'teams'; id: string; title: string; teams: Team[] }
+  /** タイムテーブル (時刻ごとの予定) */
+  | { type: 'timeline'; id: string; title: string; items: TimelineItem[] }
+  /** 持ち物などのチェックリスト (チェックは見る人の端末だけに残る) */
+  | { type: 'checklist'; id: string; title: string; items: string[] }
+  /** リンクのボタン */
+  | { type: 'button'; id: string; label: string; url: string }
+  /** 区切り線 */
+  | { type: 'divider'; id: string }
+  /** 画像。src はこのアプリにアップロードしたもの (/img/<イベント>/<乱数>.jpg) だけ */
+  | { type: 'image'; id: string; src: string; alt: string; caption: string };
 
-/** 管理画面から送る内容 */
+export type BlockType = Block['type'];
+
+export const THEME_COLORS = ['pink', 'red', 'orange', 'green', 'teal', 'blue', 'purple', 'navy'] as const;
+export const THEME_BACKGROUNDS = ['plain', 'soft', 'dots', 'confetti'] as const;
+export interface Theme {
+  color: (typeof THEME_COLORS)[number];
+  background: (typeof THEME_BACKGROUNDS)[number];
+}
+
+/** 隠しページ。合言葉が合った人にだけ見せる */
+export interface HiddenPageInput {
+  id: string;
+  /** 管理用の名前 (例: 主役以外)。ページを見る人には出さない */
+  name: string;
+  /** ページの見出し (例: ○○さんには内緒!) */
+  title: string;
+  blocks: Block[];
+  /** 合言葉。undefined: 変えない / それ以外: この合言葉にする */
+  passphrase?: string;
+}
+
+/** 編集画面から送る内容 */
 export interface EventInput {
   title: string;
   /** YYYY-MM-DD */
   date: string;
   /** 集合時刻 HH:MM (なければ空) */
   meetTime: string;
-  /** 集合場所 */
   meetPlace: string;
   /** 場所の地図 (Google マップなど) の URL。https だけ */
   mapUrl: string;
+  theme: Theme;
   blocks: Block[];
-  /** サプライズの見出し (例: ○○さんには内緒) */
-  secretTitle: string;
-  /** 合言葉が合ったときだけ見せる項目 */
-  secretBlocks: Block[];
-  /** 合言葉。undefined: 変えない / 空: なくす (サプライズは誰にも見えなくなる) */
-  passphrase?: string;
+  hiddenPages: HiddenPageInput[];
+  /** 隠しページの入口: イベント名を続けてタップする回数 */
+  entranceTaps: number;
 }
 
-/** 管理画面で見るイベント (合言葉そのものは返さない) */
-export interface EventItem extends Omit<EventInput, 'passphrase'> {
-  id: string;
-  /** 公開ページの URL の一部 (/e/<key>)。推測できない乱数 */
-  key: string;
+/** 編集画面で見る隠しページ (合言葉そのものは返さない) */
+export interface HiddenPageItem extends Omit<HiddenPageInput, 'passphrase'> {
   hasPassphrase: boolean;
+}
+
+/** 編集画面で見るイベント */
+export interface EventItem extends Omit<EventInput, 'hiddenPages'> {
+  id: string;
+  /** 見るためのリンク (/e/<key>) */
+  key: string;
+  /** 編集用リンク (/edit/<editKey>)。編集パスコードを決めるまでは使えない */
+  editKey: string;
+  hasEditPasscode: boolean;
+  hiddenPages: HiddenPageItem[];
   createdAt: string;
   updatedAt: string;
 }
 
-/** 公開ページ (ログイン不要) に返す内容。サプライズがあるかどうかも含めない */
+/** 見るページ (ログイン不要) に返す内容。隠しページがあるかどうかも含めない */
 export interface PublicEvent {
   title: string;
   date: string;
   meetTime: string;
   meetPlace: string;
   mapUrl: string;
+  theme: Theme;
+  blocks: Block[];
+  entranceTaps: number;
+}
+
+/** 合言葉が合ったときに返す隠しページ */
+export interface HiddenPageView {
+  id: string;
+  title: string;
   blocks: Block[];
 }
 
-/** 合言葉が合ったときに返す内容 */
-export interface SecretContent {
-  secretTitle: string;
-  secretBlocks: Block[];
+/** 画像のアップロード先 (S3 の署名付き POST) */
+export interface ImageUpload {
+  url: string;
+  fields: Record<string, string>;
+  /** アップロード後にページで使う場所 */
+  src: string;
 }

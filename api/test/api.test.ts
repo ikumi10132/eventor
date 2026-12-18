@@ -3,35 +3,29 @@ import { beforeEach, test } from 'node:test';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { handler } from '../src/handler.js';
-import { checkPassphrase, hashPassphrase, InputError, safeUrl, validateEvent } from '../src/logic.js';
-import type { EventItem, PublicEvent, SecretContent } from '../src/types.js';
+
+// 画像の署名付き POST は手元で計算できる (通信しない)。そのための仮の認証情報
+process.env.AWS_REGION = 'ap-southeast-2';
+process.env.AWS_ACCESS_KEY_ID = 'AKIATEST';
+process.env.AWS_SECRET_ACCESS_KEY = 'test';
+process.env.IMAGE_BUCKET = 'eventor-images-test';
+
+const { handler } = await import('../src/handler.js');
+const { checkSecret, hashSecret, InputError, safeUrl, validateEvent } = await import('../src/logic.js');
+import type { EventInput, EventItem, HiddenPageView, ImageUpload, PublicEvent } from '../src/types.js';
 
 // ---- DynamoDB をメモリ上の簡易版に差し替える ----
 type Item = Record<string, unknown> & { PK: string; SK: string };
 const store = new Map<string, Item>();
 const k = (key: { PK: unknown; SK: unknown }) => `${key.PK}|${key.SK}`;
-const fail = () => new ConditionalCheckFailedException({ message: 'x', $metadata: {} });
+const condFail = () => new ConditionalCheckFailedException({ message: 'x', $metadata: {} });
 
-function applyUpdate(i: { Key: Item; UpdateExpression: string; ConditionExpression?: string; ExpressionAttributeNames?: Record<string, string>; ExpressionAttributeValues?: Record<string, unknown> }) {
-  const cur = store.get(k(i.Key));
-  const names = i.ExpressionAttributeNames ?? {};
-  const vals = i.ExpressionAttributeValues ?? {};
-  const name = (n: string) => names[n] ?? n;
-  if (i.ConditionExpression === 'attribute_exists(PK)' && !cur) throw fail();
-  if (i.ConditionExpression?.includes('#ttl >= :now') && cur && (cur.ttl as number) < (vals[':now'] as number)) throw fail();
-  const item: Item = cur ? { ...cur } : { ...i.Key };
-  const [setPart, removePart] = i.UpdateExpression.replace(/^SET /, '').split(' REMOVE ');
-  for (const assign of setPart!.split(/,\s*(?![^()]*\))/)) {
-    const [lhs, rhs] = assign.split(' = ').map((x) => x.trim()) as [string, string];
-    const m = rhs.match(/^if_not_exists\((\S+), (\S+)\)(?: \+ (\S+))?$/);
-    if (m) {
-      const base = item[name(m[1]!)] ?? vals[m[2]!];
-      item[name(lhs)] = m[3] ? (base as number) + (vals[m[3]] as number) : base;
-    } else item[name(lhs)] = vals[rhs];
-  }
-  for (const r of removePart?.split(',') ?? []) delete item[name(r.trim())];
-  store.set(k(i.Key), item);
+function checkPut(i: { Item: Item; ConditionExpression?: string; ExpressionAttributeValues?: Record<string, unknown> }) {
+  const cur = store.get(k(i.Item));
+  const c = i.ConditionExpression ?? '';
+  if (c.includes('attribute_not_exists(PK)') && cur) throw condFail();
+  if (c.includes('attribute_exists(PK)') && !cur) throw condFail();
+  if (c.includes('updatedAt = :u') && cur?.updatedAt !== i.ExpressionAttributeValues?.[':u']) throw condFail();
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -41,6 +35,7 @@ function applyUpdate(i: { Key: Item; UpdateExpression: string; ConditionExpressi
     case 'GetCommand':
       return { Item: structuredClone(store.get(k(i.Key))) };
     case 'PutCommand':
+      checkPut(i);
       store.set(k(i.Item), structuredClone(i.Item));
       return {};
     case 'DeleteCommand':
@@ -48,15 +43,15 @@ function applyUpdate(i: { Key: Item; UpdateExpression: string; ConditionExpressi
       return {};
     case 'QueryCommand':
       return { Items: [...store.values()].filter((x) => x.PK === i.ExpressionAttributeValues[':pk']).map((x) => structuredClone(x)) };
-    case 'UpdateCommand':
-      applyUpdate(i);
-      return {};
     case 'TransactWriteCommand':
-      for (const t of i.TransactItems) if (t.Put?.ConditionExpression && store.has(k(t.Put.Item))) throw new Error('TransactionCanceled');
+      try {
+        for (const t of i.TransactItems) if (t.Put) checkPut(t.Put);
+      } catch {
+        throw new Error('TransactionCanceled');
+      }
       for (const t of i.TransactItems) {
         if (t.Put) store.set(k(t.Put.Item), structuredClone(t.Put.Item));
         if (t.Delete) store.delete(k(t.Delete.Key));
-        if (t.Update) applyUpdate(t.Update);
       }
       return {};
     default:
@@ -79,102 +74,149 @@ async function call<T>(routeKey: string, opts: { body?: unknown; id?: string; ke
   return { status: res.statusCode!, body: JSON.parse(res.body as string) as T, headers: res.headers };
 }
 
-const sample = {
+const sample: EventInput = {
   title: 'テストの会',
   date: '2026-12-30',
   meetTime: '16:30',
   meetPlace: '駅',
   mapUrl: 'https://maps.example.com/abc',
+  theme: { color: 'blue', background: 'dots' },
+  entranceTaps: 5,
   blocks: [
-    { type: 'section', title: 'ゲーム1', body: 'ルール\n1 行目' },
-    { type: 'teams', title: 'チーム分け', teams: [{ name: 'A', members: ['あ', ' い ', ''] }] },
+    { type: 'heading', id: 'h1', text: 'ようこそ', size: 'l' },
+    { type: 'section', id: 's1', title: 'ゲーム1', body: 'ルール\n1 行目' },
+    { type: 'teams', id: 't1', title: 'チーム分け', teams: [{ name: 'A', members: ['あ', ' い ', ''] }] },
+    { type: 'timeline', id: 'tl', title: '予定', items: [{ time: '16:30', text: '集合' }, { time: '', text: '' }] },
+    { type: 'checklist', id: 'c1', title: '持ち物', items: ['財布', ''] },
+    { type: 'button', id: 'b1', label: 'アルバム', url: 'https://example.com/album' },
+    { type: 'divider', id: 'd1' },
   ],
-  secretTitle: '内緒',
-  secretBlocks: [{ type: 'section', title: 'サプライズ', body: 'ケーキ' }],
-  passphrase: 'おめでとう',
+  hiddenPages: [
+    { id: 'hp1', name: '主役以外', title: '内緒', blocks: [{ type: 'section', id: 'x1', title: 'サプライズ', body: 'ケーキ' }], passphrase: 'おめでとう' },
+    { id: 'hp2', name: '幹事', title: '幹事メモ', blocks: [{ type: 'section', id: 'x2', title: '会計', body: '集金' }], passphrase: 'kanji-only' },
+  ],
 };
+const create = async () => (await call<EventItem>('POST /api/events', { body: { event: sample } })).body;
 
 beforeEach(() => store.clear());
 
-test('入力チェック: 名前・日付・時刻、https 以外のリンクは受け付けない', () => {
-  const e = validateEvent(sample);
-  assert.deepEqual((e.blocks[1] as { teams: unknown }).teams, [{ name: 'A', members: ['あ', 'い'] }]);
+test('入力チェック: 部品・テーマ・隠しページ。https 以外のリンクや、ほかの画像は使えない', () => {
+  const e = validateEvent(sample, 'ev1');
+  assert.deepEqual((e.blocks[2] as { teams: unknown }).teams, [{ name: 'A', members: ['あ', 'い'] }]);
+  assert.deepEqual((e.blocks[3] as { items: unknown }).items, [{ time: '16:30', text: '集合' }]);
+  assert.deepEqual((e.blocks[4] as { items: unknown }).items, ['財布']);
+  assert.deepEqual(validateEvent({ ...sample, theme: { color: 'rainbow', background: 'x' } }).theme, { color: 'pink', background: 'soft' });
+  assert.equal(validateEvent({ ...sample, entranceTaps: 99 }).entranceTaps, 5);
   assert.throws(() => validateEvent({ ...sample, title: ' ' }), InputError);
   assert.throws(() => validateEvent({ ...sample, date: '2026-13-01' }), InputError);
-  assert.throws(() => validateEvent({ ...sample, meetTime: '25:00' }), InputError);
-  assert.throws(() => validateEvent({ ...sample, passphrase: 'abc' }), InputError); // 短すぎる
-  assert.throws(() => safeUrl('javascript:alert(1)'), InputError);
+  assert.throws(() => validateEvent({ ...sample, blocks: [{ type: 'button', id: 'b', label: 'x', url: 'javascript:alert(1)' }] }), InputError);
+  assert.throws(() => validateEvent({ ...sample, blocks: [{ type: 'script', id: 'b' }] }), InputError);
+  const img = (src: string) => ({ ...sample, blocks: [{ type: 'image', id: 'i', src, alt: '', caption: '' }] });
+  assert.equal(validateEvent(img('/img/ev1/AAAAAAAAAAAAAAAA.jpg'), 'ev1').blocks.length, 1);
+  assert.throws(() => validateEvent(img('/img/other/AAAAAAAAAAAAAAAA.jpg'), 'ev1'), InputError); // ほかのイベントの画像
+  assert.throws(() => validateEvent(img('https://tracker.example.com/a.jpg'), 'ev1'), InputError); // よそのサイトの画像
+  assert.throws(() => validateEvent(img('/img/ev1/AAAAAAAAAAAAAAAA.jpg')), InputError); // 新しく作るときは画像なし
+  assert.throws(() => validateEvent({ ...sample, hiddenPages: [{ ...sample.hiddenPages[0]!, passphrase: 'abc' }] }), InputError); // 短すぎる
   assert.throws(() => safeUrl('http://example.com'), InputError);
-  assert.equal(safeUrl(''), '');
-  assert.equal(validateEvent({ ...sample, passphrase: undefined }).passphrase, undefined);
 });
 
 test('合言葉: ハッシュだけを保存し、全角・半角や大文字・小文字の違いは同じとみなす', () => {
-  const h = hashPassphrase('Mei2026');
+  const h = hashSecret('Mei2026');
   assert.ok(!h.includes('Mei2026'));
-  assert.equal(checkPassphrase('ｍｅｉ２０２６ ', h), true);
-  assert.equal(checkPassphrase('mei2025', h), false);
-  assert.equal(checkPassphrase('mei2026', undefined), false);
+  assert.equal(checkSecret('ｍｅｉ２０２６ ', h), true);
+  assert.equal(checkSecret('mei2025', h), false);
+  assert.equal(checkSecret(undefined, h), false);
 });
 
-test('作る・直すのは admin か app-eventor の人だけ', async () => {
+test('管理画面は admin か app-eventor の人だけ。ハッシュは返さない', async () => {
   assert.equal((await call('GET /api/events', { groups: '[app-kakeibo]' })).status, 403);
   assert.equal((await call('GET /api/events', { groups: null })).status, 401);
-  assert.equal((await call('POST /api/events', { body: sample, groups: '[admin]' })).status, 201);
+  const ev = await create();
+  assert.equal(ev.hiddenPages.length, 2);
+  assert.equal(ev.hiddenPages[0]!.hasPassphrase, true);
+  assert.equal(ev.hasEditPasscode, false);
   const list = await call<EventItem[]>('GET /api/events');
-  assert.equal(list.body.length, 1);
-  assert.equal(list.body[0]!.hasPassphrase, true);
-  assert.ok(!JSON.stringify(list.body).includes('passHash')); // 合言葉のハッシュも返さない
+  assert.ok(!JSON.stringify(list.body).includes('scrypt'));
+  assert.ok(!JSON.stringify(list.body).includes('おめでとう'));
 });
 
-test('公開ページ: ログインなしで見られ、サプライズは中身もあるかどうかも返さない', async () => {
-  const ev = (await call<EventItem>('POST /api/events', { body: sample })).body;
+test('見るページ: ログインなしで見られ、隠しページは中身もあるかどうかも返さない', async () => {
+  const ev = await create();
   const page = await call<PublicEvent>('GET /api/p/{key}', { key: ev.key, groups: null });
   assert.equal(page.status, 200);
-  assert.equal(page.body.title, 'テストの会');
   assert.equal(page.headers?.['X-Robots-Tag'], 'noindex');
+  assert.equal(page.body.theme.color, 'blue');
   const raw = JSON.stringify(page.body);
-  for (const word of ['サプライズ', 'ケーキ', '内緒', 'secret', 'pass', 'createdBy', 'updatedAt', ev.id]) assert.ok(!raw.includes(word), word);
-  assert.equal((await call('GET /api/p/{key}', { key: 'AAAAAAAAAAAAAAAA', groups: null })).status, 404);
+  for (const word of ['サプライズ', 'ケーキ', '内緒', '主役', '幹事', 'hidden', 'pass', 'edit', ev.id, ev.editKey]) assert.ok(!raw.includes(word), word);
+  assert.equal((await call('GET /api/p/{key}', { key: ev.editKey, groups: null })).status, 404); // 編集用の鍵では見られない
   assert.equal((await call('GET /api/p/{key}', { key: '../events', groups: null })).status, 404);
 });
 
-test('合言葉: 合えばサプライズを返し、間違いは 5 回で止める (送り元ごと)', async () => {
-  const ev = (await call<EventItem>('POST /api/events', { body: sample })).body;
-  const unlock = (passphrase: string, ip?: string) => call<SecretContent>('POST /api/p/{key}/unlock', { key: ev.key, groups: null, body: { passphrase }, ip });
-  const ok = await unlock(' おめでとう ');
-  assert.equal(ok.status, 200);
-  assert.equal(ok.body.secretTitle, '内緒');
-  assert.equal(ok.body.secretBlocks[0]!.type, 'section');
+test('隠しページ: 合った合言葉のページだけを返し、間違いは 5 回で止める (送り元ごと)', async () => {
+  const ev = await create();
+  const unlock = (passphrase: string, ip?: string) => call<{ pages: HiddenPageView[] }>('POST /api/p/{key}/unlock', { key: ev.key, groups: null, body: { passphrase }, ip });
+  const a = await unlock(' おめでとう ');
+  assert.deepEqual(a.body.pages.map((p) => p.title), ['内緒']);
+  assert.ok(!JSON.stringify(a.body).includes('主役')); // 管理用の名前は返さない
+  assert.deepEqual((await unlock('KANJI-ONLY')).body.pages.map((p) => p.title), ['幹事メモ']);
   for (let n = 0; n < 5; n++) assert.equal((await unlock('ちがう')).status, 403);
-  assert.equal((await unlock('おめでとう')).status, 429); // 合っていても、しばらくは試せない
-  assert.equal((await unlock('おめでとう', '198.51.100.7')).status, 200); // ほかの送り元は試せる
+  assert.equal((await unlock('おめでとう')).status, 429);
+  assert.equal((await unlock('おめでとう', '198.51.100.7')).status, 200);
 });
 
-test('サプライズや合言葉がないときも、間違いと同じ答えにする', async () => {
-  const ev = (await call<EventItem>('POST /api/events', { body: { ...sample, secretBlocks: [], passphrase: undefined } })).body;
-  const r = await call<{ message: string }>('POST /api/p/{key}/unlock', { key: ev.key, groups: null, body: { passphrase: 'おめでとう' } });
-  assert.equal(r.status, 403);
-  assert.equal(r.body.message, '合言葉が違います');
+test('編集用リンク: パスコードを決めるまで使えず、パスコードが合えば直せる。間違いは 5 回で止める', async () => {
+  const ev = await create();
+  const open = (passcode: string, ip?: string) => call<EventItem>('POST /api/edit/{key}/open', { key: ev.editKey, groups: null, body: { passcode }, ip });
+  assert.equal((await open('anything')).status, 404); // まだパスコードがない
+  assert.equal((await call('PUT /api/events/{id}/edit-passcode', { id: ev.id, body: { passcode: 'ab' } })).status, 400); // 短すぎる
+  assert.equal((await call<EventItem>('PUT /api/events/{id}/edit-passcode', { id: ev.id, body: { passcode: 'kanji2026' } })).body.hasEditPasscode, true);
+  assert.equal((await call('POST /api/edit/{key}/open', { key: ev.key, groups: null, body: { passcode: 'kanji2026' } })).status, 404); // 見る鍵では直せない
+
+  const opened = await open('KANJI2026');
+  assert.equal(opened.status, 200);
+  assert.ok(!JSON.stringify(opened.body).includes('scrypt'));
+  const saved = await call<EventItem>('PUT /api/edit/{key}', { key: ev.editKey, groups: null, body: { passcode: 'kanji2026', event: { ...sample, title: '直した会' }, updatedAt: opened.body.updatedAt } });
+  assert.equal(saved.body.title, '直した会');
+  assert.equal(saved.body.hasEditPasscode, true); // 編集用リンクからはパスコードを変えられない
+  const up = await call<ImageUpload>('POST /api/edit/{key}/images', { key: ev.editKey, groups: null, body: { passcode: 'kanji2026' } });
+  assert.match(up.body.src, new RegExp(`^/img/${ev.id}/[A-Za-z0-9_-]{16}\\.jpg$`));
+  assert.equal(up.body.fields['Content-Type'], 'image/jpeg');
+
+  assert.equal((await call('PUT /api/edit/{key}', { key: ev.editKey, groups: null, body: { passcode: 'ちがう', event: sample } })).status, 403);
+  for (let n = 0; n < 4; n++) await open('ちがう');
+  assert.equal((await open('kanji2026')).status, 429);
+
+  // パスコードを消すと、編集用リンクは使えない
+  await call('PUT /api/events/{id}/edit-passcode', { id: ev.id, body: { passcode: null } });
+  assert.equal((await open('kanji2026', '198.51.100.9')).status, 404);
 });
 
-test('直す: 合言葉は送らなければそのまま、空にすると消える。リンクを作り直すと古いリンクは開けない', async () => {
-  const ev = (await call<EventItem>('POST /api/events', { body: sample })).body;
-  const { passphrase: _p, ...withoutPass } = sample;
-  const edited = await call<EventItem>('PUT /api/events/{id}', { id: ev.id, body: { ...withoutPass, title: '直した会' } });
-  assert.equal(edited.body.title, '直した会');
-  assert.equal(edited.body.hasPassphrase, true);
+test('合言葉は送らなければそのまま。同時に直したときは後から保存した人が上書きしない', async () => {
+  const ev = await create();
+  const keepPass = { ...sample, hiddenPages: sample.hiddenPages.map(({ passphrase: _p, ...p }) => p) };
+  const first = await call<EventItem>('PUT /api/events/{id}', { id: ev.id, body: { event: { ...keepPass, title: '1 人目' }, updatedAt: ev.updatedAt } });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.hiddenPages[0]!.hasPassphrase, true);
   assert.equal((await call('POST /api/p/{key}/unlock', { key: ev.key, groups: null, body: { passphrase: 'おめでとう' } })).status, 200);
-  const cleared = await call<EventItem>('PUT /api/events/{id}', { id: ev.id, body: { ...withoutPass, passphrase: '' } });
-  assert.equal(cleared.body.hasPassphrase, false);
-  assert.equal((await call('POST /api/p/{key}/unlock', { key: ev.key, groups: null, body: { passphrase: 'おめでとう' }, ip: '198.51.100.9' })).status, 403);
+  // 2 人目は古い updatedAt のまま保存しようとする
+  const second = await call<{ message: string }>('PUT /api/events/{id}', { id: ev.id, body: { event: { ...keepPass, title: '2 人目' }, updatedAt: ev.updatedAt } });
+  assert.equal(second.status, 409);
+  assert.equal((await call<EventItem>('GET /api/events/{id}', { id: ev.id })).body.title, '1 人目');
+});
 
-  const renewed = await call<EventItem>('POST /api/events/{id}/renew-link', { id: ev.id });
-  assert.notEqual(renewed.body.key, ev.key);
+test('リンクを作り直すと古いリンクは開けない。削除するとどちらのリンクも開けない', async () => {
+  const ev = await create();
+  await call('PUT /api/events/{id}/edit-passcode', { id: ev.id, body: { passcode: 'kanji2026' } });
+  const view = await call<EventItem>('POST /api/events/{id}/renew-link', { id: ev.id, body: { kind: 'view' } });
+  assert.notEqual(view.body.key, ev.key);
+  assert.equal(view.body.editKey, ev.editKey);
   assert.equal((await call('GET /api/p/{key}', { key: ev.key, groups: null })).status, 404);
-  assert.equal((await call('GET /api/p/{key}', { key: renewed.body.key, groups: null })).status, 200);
+  const edit = await call<EventItem>('POST /api/events/{id}/renew-link', { id: ev.id, body: { kind: 'edit' } });
+  assert.notEqual(edit.body.editKey, ev.editKey);
+  assert.equal((await call('POST /api/edit/{key}/open', { key: ev.editKey, groups: null, body: { passcode: 'kanji2026' } })).status, 404);
+  assert.equal((await call('POST /api/edit/{key}/open', { key: edit.body.editKey, groups: null, body: { passcode: 'kanji2026' } })).status, 200);
 
   assert.equal((await call('DELETE /api/events/{id}', { id: ev.id })).status, 200);
-  assert.equal((await call('GET /api/p/{key}', { key: renewed.body.key, groups: null })).status, 404);
-  assert.equal((await call('PUT /api/events/{id}', { id: ev.id, body: withoutPass })).status, 404);
+  assert.equal((await call('GET /api/p/{key}', { key: view.body.key, groups: null })).status, 404);
+  assert.equal((await call('POST /api/edit/{key}/open', { key: edit.body.editKey, groups: null, body: { passcode: 'kanji2026' } })).status, 404);
 });

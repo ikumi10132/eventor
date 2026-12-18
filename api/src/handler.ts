@@ -1,9 +1,10 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import * as db from './db.js';
-import { checkPassphrase, InputError, KEY_RE, MAX_FAILS, validateEvent } from './logic.js';
-import type { PublicEvent, SecretContent } from './types.js';
+import { imageUpload } from './images.js';
+import { checkNewSecret, checkSecret, InputError, KEY_RE, MAX_FAILS, validateEvent } from './logic.js';
+import type { HiddenPageView, PublicEvent } from './types.js';
 
-/** W-SSO のグループ。このグループの人 (と管理者) だけがイベントを作れる */
+/** W-SSO のグループ。このグループの人 (と管理者) は、すべてのイベントを作る・直す・消すことができる */
 const APP_GROUP = 'app-eventor';
 
 class HttpError extends Error {
@@ -17,7 +18,7 @@ class HttpError extends Error {
 
 const json = (statusCode: number, body: unknown): APIGatewayProxyStructuredResultV2 => ({
   statusCode,
-  // 公開ページも、直したらすぐ見えるようにキャッシュしない。検索エンジンにも出さない
+  // 直したらすぐ見えるようにキャッシュしない。検索エンジンにも出さない
   headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' },
   body: JSON.stringify(body),
 });
@@ -45,65 +46,125 @@ export function groupsFromClaim(claim: unknown): string[] {
     .filter(Boolean);
 }
 
-// ---------- 公開ページ (ログイン不要) ----------
+const source = (event: APIGatewayProxyEventV2) => event.requestContext.http.sourceIp || 'unknown';
 
-async function publicRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+/** 合言葉・パスコードを確かめる。間違いは送り元ごとに 15 分に 5 回まで */
+async function guard(scope: string, event: APIGatewayProxyEventV2, ok: () => boolean, wrong: string): Promise<void> {
+  const src = source(event);
+  if ((await db.failCount(scope, src)) >= MAX_FAILS) {
+    throw new HttpError(429, '何度も間違えたので、しばらく試せません。15 分ほどしてからやり直してください');
+  }
+  if (!ok()) {
+    await db.recordFail(scope, src);
+    throw new HttpError(403, wrong);
+  }
+  await db.clearFails(scope, src);
+}
+
+const missing = () => new HttpError(404, 'イベントが見つかりません');
+const keyOf = (event: APIGatewayProxyEventV2) => {
   const key = event.pathParameters?.key ?? '';
-  const notFound = new HttpError(404, 'このイベントのページは見つかりません。リンクを確かめてください');
-  if (!KEY_RE.test(key)) throw notFound;
-  const ev = await db.eventByKey(key);
-  if (!ev) throw notFound;
+  if (!KEY_RE.test(key)) throw new HttpError(404, 'このページは見つかりません。リンクを確かめてください');
+  return key;
+};
+
+/** 保存: 内容と、読んだときの updatedAt (同時に直したときに上書きしないため) */
+async function save(cur: db.Stored, body: Record<string, unknown>) {
+  const input = validateEvent(body.event, cur.id);
+  const updatedAt = typeof body.updatedAt === 'string' ? body.updatedAt : undefined;
+  try {
+    return db.toItem(await db.updateEvent(cur, input, updatedAt));
+  } catch (e) {
+    if (e instanceof db.ConflictError) throw new HttpError(409, e.message);
+    throw e;
+  }
+}
+
+// ---------- 見るページ (ログイン不要) ----------
+
+async function viewRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  const key = keyOf(event);
+  const ev = await db.eventByLink('KEY', key);
+  if (!ev) throw new HttpError(404, 'このイベントのページは見つかりません。リンクを確かめてください');
 
   if (event.routeKey === 'GET /api/p/{key}') {
-    // サプライズの中身も、あるかどうかも返さない
-    const res: PublicEvent = { title: ev.title, date: ev.date, meetTime: ev.meetTime, meetPlace: ev.meetPlace, mapUrl: ev.mapUrl, blocks: ev.blocks };
+    // 隠しページは、中身もあるかどうかも返さない
+    const res: PublicEvent = {
+      title: ev.title,
+      date: ev.date,
+      meetTime: ev.meetTime,
+      meetPlace: ev.meetPlace,
+      mapUrl: ev.mapUrl,
+      theme: ev.theme,
+      blocks: ev.blocks,
+      entranceTaps: ev.entranceTaps,
+    };
     return json(200, res);
   }
 
-  // POST /api/p/{key}/unlock: 合言葉が合ったときだけサプライズを返す
-  const source = event.requestContext.http.sourceIp || 'unknown';
-  if ((await db.failCount(key, source)) >= MAX_FAILS) {
-    throw new HttpError(429, '何度も間違えたので、しばらく試せません。15 分ほどしてからやり直してください');
-  }
+  // POST /api/p/{key}/unlock: 合言葉が合った隠しページだけを返す (同じ合言葉のページが複数あれば全部)
   const passphrase = parseBody(event).passphrase;
-  // サプライズがない・合言葉がないときも、間違いと同じ答えにする (あるかどうかを探れないように)
-  if (typeof passphrase !== 'string' || !ev.secretBlocks.length || !checkPassphrase(passphrase, ev.passHash)) {
-    await db.recordFail(key, source);
-    throw new HttpError(403, '合言葉が違います');
+  let pages: HiddenPageView[] = [];
+  // 隠しページがない・合言葉がないときも、間違いと同じ答えにする (あるかどうかを探れないように)
+  await guard(`view:${key}`, event, () => {
+    pages = ev.hiddenPages.filter((p) => checkSecret(passphrase, p.passHash)).map(({ id, title, blocks }) => ({ id, title, blocks }));
+    return pages.length > 0;
+  }, '合言葉が違います');
+  return json(200, { pages });
+}
+
+// ---------- 編集用リンク (ログイン不要、編集パスコードが必要) ----------
+
+async function editLinkRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
+  const key = keyOf(event);
+  const ev = await db.eventByLink('EDIT', key);
+  // パスコードを決めていないイベントの編集用リンクは使えない (見つからないのと同じ答えにする)
+  if (!ev || !ev.editPassHash) throw new HttpError(404, 'この編集用リンクは使えません。作った人に確かめてください');
+  const body = parseBody(event);
+  await guard(`edit:${key}`, event, () => checkSecret(body.passcode, ev.editPassHash), '編集パスコードが違います');
+
+  switch (event.routeKey) {
+    case 'POST /api/edit/{key}/open':
+      return json(200, db.toItem(ev));
+    case 'PUT /api/edit/{key}':
+      return json(200, await save(ev, body));
+    case 'POST /api/edit/{key}/images':
+      return json(200, await imageUpload(ev.id));
+    default:
+      throw new HttpError(404, 'Not Found');
   }
-  await db.clearFails(key, source);
-  const res: SecretContent = { secretTitle: ev.secretTitle, secretBlocks: ev.secretBlocks };
-  return json(200, res);
 }
 
 // ---------- 管理画面 (W-SSO) ----------
 
 async function adminRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, sub: string): Promise<APIGatewayProxyStructuredResultV2> {
-  const id = event.pathParameters?.id ?? '';
-  const missing = () => new HttpError(404, 'イベントが見つかりません');
+  if (event.routeKey === 'GET /api/events') return json(200, (await db.listEvents()).map(db.toItem));
+  if (event.routeKey === 'POST /api/events') {
+    // 新しく作るときはまだイベントがないので、画像は保存してから足す
+    return json(201, db.toItem(await db.createEvent(validateEvent(parseBody(event).event), sub)));
+  }
+  const cur = await db.getEvent(event.pathParameters?.id ?? '');
+  if (!cur) throw missing();
   switch (event.routeKey) {
-    case 'GET /api/events':
-      return json(200, await db.listEvents());
-    case 'POST /api/events':
-      return json(201, await db.createEvent(validateEvent(parseBody(event)), sub));
-    case 'GET /api/events/{id}': {
-      const ev = await db.getEvent(id);
-      if (!ev) throw missing();
-      return json(200, ev);
-    }
-    case 'PUT /api/events/{id}': {
-      const ev = await db.updateEvent(id, validateEvent(parseBody(event)));
-      if (!ev) throw missing();
-      return json(200, ev);
+    case 'GET /api/events/{id}':
+      return json(200, db.toItem(cur));
+    case 'PUT /api/events/{id}':
+      return json(200, await save(cur, parseBody(event)));
+    case 'DELETE /api/events/{id}':
+      await db.deleteEvent(cur);
+      return json(200, { ok: true });
+    case 'POST /api/events/{id}/images':
+      return json(200, await imageUpload(cur.id));
+    case 'PUT /api/events/{id}/edit-passcode': {
+      // 空 (null) にすると、編集用リンクは使えなくなる
+      const p = parseBody(event).passcode;
+      const passcode = p === null || p === '' ? null : checkNewSecret(p, '編集パスコード');
+      return json(200, db.toItem(await db.setEditPasscode(cur, passcode)));
     }
     case 'POST /api/events/{id}/renew-link': {
-      const ev = await db.renewKey(id);
-      if (!ev) throw missing();
-      return json(200, ev);
+      const kind = parseBody(event).kind === 'edit' ? 'EDIT' : 'KEY';
+      return json(200, db.toItem(await db.renewLink(cur, kind)));
     }
-    case 'DELETE /api/events/{id}':
-      await db.deleteEvent(id);
-      return json(200, { ok: true });
     default:
       throw new HttpError(404, 'Not Found');
   }
@@ -111,17 +172,19 @@ async function adminRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, sub: s
 
 /** 画面に返してよいエラー文か (アプリが自分で投げた Error だけ。AWS の SDK のエラーなどは返さない) */
 const publicMessage = (e: unknown) =>
-  e instanceof Error && (e.constructor === Error || e instanceof InputError) ? e.message : 'サーバーでエラーが発生しました。時間をおいてもう一度お試しください';
+  e instanceof Error && e.constructor === Error ? e.message : 'サーバーでエラーが発生しました。時間をおいてもう一度お試しください';
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
   try {
-    if (event.routeKey.startsWith('GET /api/p/') || event.routeKey.startsWith('POST /api/p/')) return await publicRoute(event);
+    const path = event.routeKey.split(' ')[1] ?? '';
+    if (path.startsWith('/api/p/')) return await viewRoute(event);
+    if (path.startsWith('/api/edit/')) return await editLinkRoute(event);
     const claims = (event as APIGatewayProxyEventV2WithJWTAuthorizer).requestContext.authorizer?.jwt?.claims;
     const sub = typeof claims?.sub === 'string' ? claims.sub : '';
     if (!sub) throw new HttpError(401, 'ログインが必要です');
     const groups = groupsFromClaim(claims?.['cognito:groups']);
     if (!groups.includes('admin') && !groups.includes(APP_GROUP)) {
-      throw new HttpError(403, 'イベントを作る権限がありません。ダッシュボード (apps.wakalabo.net) の管理者に追加してもらってください');
+      throw new HttpError(403, 'イベントを作る権限がありません。ダッシュボード (apps.wakalabo.net) の管理者に追加してもらうか、編集用リンクを使ってください');
     }
     return await adminRoute(event as APIGatewayProxyEventV2WithJWTAuthorizer, sub);
   } catch (e) {
