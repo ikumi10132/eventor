@@ -1,0 +1,6 @@
+{
+  "apiUrl": "/api",
+  "ssoUrl": "https://apps.wakalabo.net",
+  "wssoClientId": "W-SSO のクライアント ID",
+  "region": "ap-southeast-2"
+}
