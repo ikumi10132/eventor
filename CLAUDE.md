@@ -80,10 +80,15 @@ Constraints for each level:
 
 - イベントのページを作るアプリ eventor。イベントごとに、集合・場所・ゲームのルール・チーム分けなどをまとめたページを作り、参加者にリンクで共有する
 - 構成は waripo / kakeibo / wakalabo-apps にそろえている (npm workspaces: `api` / `web` / `infra`、TypeScript、CDK、React + Vite)。API は CloudFront の `/api/*` から API Gateway に流す (同じオリジンなので CORS なし)
-- 作る・直す (管理画面 `/`): W-SSO でログインした admin か app-eventor グループの人だけ。web/src/wsso-client.ts と wakalabo-log.ts は wakalabo-apps からのコピー
-- 見る (イベントのページ `/e/<key>`): ログイン不要。key は推測できない乱数。検索エンジンには出さない (noindex)。リンクは作り直せる
-- サプライズ: `secretBlocks` は合言葉が合ったときだけ `POST /api/p/{key}/unlock` で返す。ふつうのページの応答には、サプライズがあることも含めて一切入れない。
-  入口はイベント名を 5 回続けてタップ (画面に入力欄は出さない)。合言葉は scrypt でハッシュだけ保存。間違いは 15 分に 5 回まで (送り元ごと)
+- 作る・直す (管理画面 `/`): W-SSO でログインした admin か app-eventor グループの人。web/src/wsso-client.ts と wakalabo-log.ts は wakalabo-apps からのコピー
+- 編集用リンク (`/edit/<editKey>`): W-SSO なしで直せる。編集パスコード (scrypt のハッシュだけ保存) が必要で、決めるまでは使えない。パスコードの変更・リンクの作り直し・削除は W-SSO の人だけ。保存は updatedAt で同時編集を防ぐ (409)
+- 見る (`/e/<key>`): ログイン不要。key は推測できない乱数。検索エンジンには出さない (noindex)。リンクは作り直せる
+- ページは部品 (Block: heading / section / teams / timeline / checklist / button / divider / image) を並べる。テーマは色 8 × 背景 4 (web/src/styles.css の .theme-* と .bg-*)
+- 隠しページ (hiddenPages): それぞれ合言葉 (scrypt のハッシュだけ保存)。`POST /api/p/{key}/unlock` で合った合言葉のページだけ返す。ふつうのページの応答には、隠しページがあることも含めて一切入れない。
+  入口はイベント名を entranceTaps 回 (3〜10) 続けてタップ (画面に入力欄は出さない)。間違いは 15 分に 5 回まで (送り元ごと)。
+  **画面のコード (JS) は誰でも読めるので、実在の人の名前やイベントの中身を例 (placeholder など) に書かない**
+- 画像: 画面で縮小して JPEG にし (位置情報も消える)、署名付き POST で非公開の S3 に直接送る。CloudFront の /img/* から配る。src は /img/<イベント>/<乱数>.jpg だけ受け付ける
+- CloudFront の errorResponses は使わない (/api/* の 403/404 まで index.html に置き換わるため)。画面の URL は CloudFront Function で index.html に振り替える
 - リポジトリは公開。イベントの中身 (参加者の名前・場所など) はコードに書かず、管理画面から入れて DynamoDB に保存する
 - デプロイはユーザーが AWS CloudShell で README のコマンドを貼り付けて行う (GitHub の OIDC 連携は SCP で禁止)。wakalabo-apps を先にデプロイしておく
 - 費用はできるだけ 0 円に近づける

@@ -1,23 +1,25 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { Block, PublicEvent, SecretContent } from '../../../api/src/types';
+import type { HiddenPageView, PublicEvent } from '../../../api/src/types';
 import { ApiError, publicApi } from '../api';
-import { dateLabel, savedPassphrase, savePassphrase } from '../util';
-import { IconCalendar, IconClock, IconLock, IconPin } from './Icons';
+import { savedPassphrases, savePassphrases } from '../util';
+import { EventView } from './EventView';
 
-/** 続けてタップする回数と、その間隔の上限 */
-const TAPS = 5;
+/** 続けてタップするときの、1 回ごとの間隔の上限 */
 const TAP_GAP_MS = 700;
 
 /**
  * イベントのページ (/e/<key>)。ログインなしで見られる。
- * サプライズは、イベント名を 5 回続けてタップ → 合言葉 で開く (画面には入口を出さない)
+ * 隠しページは、イベント名を決まった回数続けてタップ → 合言葉 で開く (画面には入口を出さない)
  */
 export function EventPage({ eventKey }: { eventKey: string }) {
   const [ev, setEv] = useState<PublicEvent | null>(null);
   const [error, setError] = useState('');
-  const [secret, setSecret] = useState<SecretContent | null>(null);
+  const [hidden, setHidden] = useState<HiddenPageView[]>([]);
   const [asking, setAsking] = useState(false);
   const taps = useRef({ count: 0, last: 0 });
+
+  const addPages = (pages: HiddenPageView[]) =>
+    setHidden((cur) => [...cur, ...pages.filter((p) => !cur.some((c) => c.id === p.id))]);
 
   useEffect(() => {
     publicApi.event(eventKey).then(
@@ -27,22 +29,25 @@ export function EventPage({ eventKey }: { eventKey: string }) {
       },
       (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
     );
-    // 前に合言葉で開けた端末は、自動でサプライズも出す (合言葉が変わっていたら忘れる)
-    const saved = savedPassphrase(eventKey);
-    if (saved) {
-      publicApi.unlock(eventKey, saved).then(setSecret, (e: unknown) => {
-        if (e instanceof ApiError && e.status === 403) savePassphrase(eventKey, null);
-      });
+    // 前に合言葉で開けた端末は、自動で隠しページも出す (合言葉が変わっていたら忘れる)
+    const saved = savedPassphrases(eventKey);
+    for (const pass of saved) {
+      publicApi.unlock(eventKey, pass).then(
+        (r) => addPages(r.pages),
+        (e: unknown) => {
+          if (e instanceof ApiError && e.status === 403) savePassphrases(eventKey, savedPassphrases(eventKey).filter((p) => p !== pass));
+        },
+      );
     }
   }, [eventKey]);
 
   const onTitleTap = () => {
-    if (secret) return;
+    if (!ev) return;
     const now = Date.now();
     const t = taps.current;
     t.count = now - t.last < TAP_GAP_MS ? t.count + 1 : 1; // 間があいたら数え直す
     t.last = now;
-    if (t.count >= TAPS) {
+    if (t.count >= ev.entranceTaps) {
       t.count = 0;
       setAsking(true);
     }
@@ -58,92 +63,25 @@ export function EventPage({ eventKey }: { eventKey: string }) {
   if (!ev) return <div className="center muted">読み込み中…</div>;
 
   return (
-    <div className="ev-page">
-      <header className="ev-hero">
-        {/* タップしても見た目は何も変わらない (隠し入口だと分からないように) */}
-        <h1 className="ev-title" onClick={onTitleTap}>
-          {ev.title}
-        </h1>
-        <ul className="ev-facts">
-          <li>
-            <IconCalendar />
-            <span>{dateLabel(ev.date)}</span>
-          </li>
-          {(ev.meetTime || ev.meetPlace) && (
-            <li>
-              <IconClock />
-              <span>
-                集合 {ev.meetTime && <strong>{ev.meetTime}</strong>} {ev.meetPlace}
-              </span>
-            </li>
-          )}
-        </ul>
-        {ev.mapUrl && (
-          <a className="btn btn-primary ev-map" href={ev.mapUrl} target="_blank" rel="noopener noreferrer">
-            <IconPin /> 場所を地図で開く
-          </a>
-        )}
-      </header>
-
-      {secret && (
-        <section className="ev-secret" aria-label="サプライズ">
-          <p className="ev-secret-head">
-            <IconLock /> {secret.secretTitle || 'サプライズ (内緒)'}
-          </p>
-          {secret.secretBlocks.map((b) => (
-            <BlockView key={b.id} block={b} />
-          ))}
-        </section>
-      )}
-
-      {ev.blocks.map((b) => (
-        <BlockView key={b.id} block={b} />
-      ))}
-
+    <>
+      <EventView event={ev} hidden={hidden} onTitleTap={onTitleTap} storageKey={eventKey} />
       {asking && (
         <Unlock
           eventKey={eventKey}
           onClose={() => setAsking(false)}
-          onOpen={(s) => {
-            setSecret(s);
+          onOpen={(pages, pass) => {
+            addPages(pages);
+            savePassphrases(eventKey, [...new Set([...savedPassphrases(eventKey), pass])]);
             setAsking(false);
             window.scrollTo({ top: 0 });
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
-export function BlockView({ block }: { block: Block }) {
-  if (block.type === 'teams') {
-    return (
-      <section className="card ev-block">
-        {block.title && <h2 className="card-title">{block.title}</h2>}
-        <div className="ev-teams">
-          {block.teams.map((t, i) => (
-            <div key={i} className="ev-team">
-              <p className="ev-team-name">{t.name}</p>
-              <ul>
-                {t.members.map((m, j) => (
-                  <li key={j}>{m}</li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
-      </section>
-    );
-  }
-  return (
-    <section className="card ev-block">
-      {block.title && <h2 className="card-title">{block.title}</h2>}
-      {block.body && <p className="ev-body">{block.body}</p>}
-    </section>
-  );
-}
-
-function Unlock({ eventKey, onClose, onOpen }: { eventKey: string; onClose: () => void; onOpen: (s: SecretContent) => void }) {
+function Unlock({ eventKey, onClose, onOpen }: { eventKey: string; onClose: () => void; onOpen: (p: HiddenPageView[], pass: string) => void }) {
   const [pass, setPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -152,9 +90,8 @@ function Unlock({ eventKey, onClose, onOpen }: { eventKey: string; onClose: () =
     setBusy(true);
     setError('');
     try {
-      const s = await publicApi.unlock(eventKey, pass);
-      savePassphrase(eventKey, pass);
-      onOpen(s);
+      const r = await publicApi.unlock(eventKey, pass);
+      onOpen(r.pages, pass);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

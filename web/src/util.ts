@@ -7,9 +7,6 @@ export function dateLabel(date: string): string {
   return `${y}年${m}月${d}日(${w})`;
 }
 
-/** イベントのページの URL */
-export const pageUrl = (key: string) => `${location.origin}/e/${key}`;
-
 /** クリップボードにコピーする。navigator.clipboard がない古い Safari (iOS 13.3 まで) は、隠した入力欄を選択してコピーする */
 export async function copyToClipboard(text: string): Promise<void> {
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
@@ -29,20 +26,25 @@ export async function copyToClipboard(text: string): Promise<void> {
   }
 }
 
-/** この端末で開けた合言葉を覚えておく (次に開いたときも自動で表示する) */
+/** この端末で開けた合言葉を覚えておく (次に開いたときも自動で隠しページを表示する) */
 const passKey = (key: string) => `ev.pass.${key}`;
-export function savedPassphrase(key: string): string | null {
+export function savedPassphrases(key: string): string[] {
   try {
-    return localStorage.getItem(passKey(key));
+    const v = JSON.parse(localStorage.getItem(passKey(key)) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   } catch {
-    return null;
+    return [];
   }
 }
-export function savePassphrase(key: string, passphrase: string | null): void {
+export function savePassphrases(key: string, list: string[]): void {
   try {
-    if (passphrase) localStorage.setItem(passKey(key), passphrase);
+    if (list.length) localStorage.setItem(passKey(key), JSON.stringify(list));
     else localStorage.removeItem(passKey(key));
   } catch {
     /* 保存できなくても、この画面の間は見られる */
   }
 }
+
+/** 見るページ・編集用リンクの URL */
+export const viewUrl = (key: string) => `${location.origin}/e/${key}`;
+export const editUrl = (key: string) => `${location.origin}/edit/${key}`;

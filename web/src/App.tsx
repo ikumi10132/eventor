@@ -1,35 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
-import type { EventInput, EventItem } from '../../api/src/types';
-import { api, AuthError } from './api';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import type { EventItem } from '../../api/src/types';
+import { api, AuthError, editApi } from './api';
 import { Editor } from './components/Editor';
 import { EventPage } from './components/EventPage';
-import { IconApps, IconCalendar, IconCopy, IconLink, IconLogout, IconParty, IconPlus } from './components/Icons';
+import { IconApps, IconCalendar, IconCopy, IconLink, IconLock, IconLogout, IconParty, IconPlus } from './components/Icons';
 import { getConfig, loadConfig } from './config';
-import { copyToClipboard, dateLabel, pageUrl } from './util';
+import { copyToClipboard, dateLabel, editUrl, viewUrl } from './util';
 import { initLog, logView } from './wakalabo-log';
 import { getAccessToken, handleRedirect, isLoggedIn, login, logout } from './wsso-client';
 
 type Phase = { name: 'loading' } | { name: 'login' } | { name: 'ready' } | { name: 'error'; message: string };
 
-/** /e/<key> はイベントのページ (ログイン不要)、それ以外は管理画面 (W-SSO) */
-const pageKey = () => location.pathname.match(/^\/e\/([A-Za-z0-9_-]{16})\/?$/)?.[1];
+/** 画面の URL: /e/<key> 見るページ (ログイン不要)、/edit/<key> 編集用リンク (パスコード)、それ以外は管理画面 (W-SSO) */
+function route(): { kind: 'view' | 'edit'; key: string } | { kind: 'admin' } | { kind: 'missing' } {
+  const m = location.pathname.match(/^\/(e|edit)\/([A-Za-z0-9_-]{16})\/?$/);
+  if (m) return { kind: m[1] === 'e' ? 'view' : 'edit', key: m[2]! };
+  if (location.pathname.startsWith('/e/') || location.pathname.startsWith('/edit/')) return { kind: 'missing' };
+  return { kind: 'admin' };
+}
 
 export function App() {
   const [phase, setPhase] = useState<Phase>({ name: 'loading' });
-  const key = pageKey();
+  const r = route();
 
   useEffect(() => {
     (async () => {
       try {
         await loadConfig();
-        if (key) return setPhase({ name: 'ready' });
+        if (r.kind !== 'admin') return setPhase({ name: 'ready' });
         handleRedirect();
         setPhase(isLoggedIn() ? { name: 'ready' } : { name: 'login' });
       } catch (e) {
         setPhase({ name: 'error', message: e instanceof Error ? e.message : String(e) });
       }
     })();
-  }, [key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (phase.name === 'loading') return <div className="center muted">読み込み中…</div>;
   if (phase.name === 'error') {
@@ -40,11 +46,12 @@ export function App() {
       </div>
     );
   }
-  if (key) return <EventPage eventKey={key} />;
-  if (location.pathname.startsWith('/e/')) {
+  if (r.kind === 'view') return <EventPage eventKey={r.key} />;
+  if (r.kind === 'edit') return <EditLink editKey={r.key} />;
+  if (r.kind === 'missing') {
     return (
       <div className="center">
-        <p className="error-text">このイベントのページは見つかりません。リンクを確かめてください</p>
+        <p className="error-text">このページは見つかりません。リンクを確かめてください</p>
       </div>
     );
   }
@@ -55,27 +62,110 @@ export function App() {
         <h1>eventor</h1>
         <p className="muted">イベントのページを作る</p>
         <button className="btn btn-primary btn-wide" onClick={() => login()}>W-SSO でログイン</button>
+        <p className="muted small">W-SSO のアカウントがない人は、作った人から編集用リンクと編集パスコードをもらってください</p>
       </div>
     );
   }
   return <Admin onAuthError={() => setPhase({ name: 'login' })} />;
 }
 
+function useToast() {
+  const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const toast = useCallback((text: string, error = false) => {
+    setMsg({ text, error });
+    window.setTimeout(() => setMsg((t) => (t?.text === text ? null : t)), 3500);
+  }, []);
+  const view = msg && <div className={`toast${msg.error ? ' toast-error' : ''}`} role="status">{msg.text}</div>;
+  return { toast, view };
+}
+
+// ---------- 編集用リンク (W-SSO なし、編集パスコード) ----------
+
+const PASS_KEY = (key: string) => `ev.editpass.${key}`;
+
+function EditLink({ editKey }: { editKey: string }) {
+  const { toast, view } = useToast();
+  const [ev, setEv] = useState<EventItem | null>(null);
+  const [passcode, setPasscode] = useState(() => {
+    try {
+      return sessionStorage.getItem(PASS_KEY(editKey)) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const open = async (code: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      setEv(await editApi.open(editKey, code));
+      try {
+        // タブを閉じるまで覚えておく (保存のたびにパスコードを送るため)
+        sessionStorage.setItem(PASS_KEY(editKey), code);
+      } catch {
+        /* 覚えられなくても、この画面の間は使える */
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // 同じタブで開き直したときは、覚えているパスコードで自動で開く
+  useEffect(() => {
+    if (passcode) void open(passcode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!ev) {
+    const submit = (e: FormEvent) => {
+      e.preventDefault();
+      void open(passcode);
+    };
+    return (
+      <div className="center">
+        <form className="card passcode-card" onSubmit={submit}>
+          <h1 className="card-title"><IconLock /> 編集パスコード</h1>
+          <p className="muted small">このイベントを直すには、作った人から教えてもらった編集パスコードを入れてください</p>
+          <input className="input" autoFocus value={passcode} onChange={(e) => setPasscode(e.target.value)} autoComplete="off" aria-label="編集パスコード" />
+          {error && <p className="error-text">{error}</p>}
+          <button className="btn btn-primary" disabled={busy || !passcode.trim()}>{busy ? '確かめています…' : '開く'}</button>
+        </form>
+      </div>
+    );
+  }
+  return (
+    <div className="main main-wide">
+      <Editor
+        event={ev}
+        save={(input, updatedAt) => editApi.save(editKey, passcode, input, updatedAt ?? ev.updatedAt)}
+        getUpload={() => editApi.imageUpload(editKey, passcode)}
+        onClose={() => window.open(viewUrl(ev.key), '_self')}
+        onError={(e) => toast(e instanceof Error ? e.message : String(e), true)}
+        onSaved={toast}
+        headExtra={<span className="chip">編集用リンク</span>}
+      />
+      {view}
+    </div>
+  );
+}
+
+// ---------- 管理画面 (W-SSO) ----------
+
 type View = { name: 'list' } | { name: 'new' } | { name: 'edit'; event: EventItem };
 
 function Admin({ onAuthError }: { onAuthError: () => void }) {
+  const { toast, view: toastView } = useToast();
   const [events, setEvents] = useState<EventItem[] | null>(null);
   const [view, setView] = useState<View>({ name: 'list' });
-  const [toastMsg, setToastMsg] = useState<{ text: string; error?: boolean } | null>(null);
+  const [passFor, setPassFor] = useState<EventItem | null>(null);
 
   // 共通のログ (どの画面を開いたか・画面のエラー)。apps.wakalabo.net の「ログ」で見られる
   useEffect(() => initLog({ url: getConfig().logUrl, app: 'eventor', getToken: getAccessToken }), []);
   useEffect(() => logView(view.name === 'list' ? 'イベント一覧' : view.name === 'new' ? 'イベントを作る' : 'イベントを直す'), [view.name]);
 
-  const toast = useCallback((text: string, error = false) => {
-    setToastMsg({ text, error });
-    window.setTimeout(() => setToastMsg((t) => (t?.text === text ? null : t)), 3500);
-  }, []);
   const handleError = useCallback(
     (e: unknown) => {
       if (e instanceof AuthError) return onAuthError();
@@ -86,46 +176,51 @@ function Admin({ onAuthError }: { onAuthError: () => void }) {
   const reload = useCallback(() => api.events().then(setEvents, handleError), [handleError]);
   useEffect(() => void reload(), [reload]);
 
-  const save = async (input: EventInput) => {
+  const run = async (fn: () => Promise<unknown>, msg: string) => {
     try {
-      if (view.name === 'edit') await api.updateEvent(view.event.id, input);
-      else await api.createEvent(input);
-      toast('保存しました');
-      setView({ name: 'list' });
-      window.scrollTo({ top: 0 });
+      await fn();
+      toast(msg);
       await reload();
     } catch (e) {
       handleError(e);
     }
   };
-  const copy = async (ev: EventItem) => {
+  const copy = async (url: string, what: string) => {
     try {
-      await copyToClipboard(pageUrl(ev.key));
-      toast('リンクをコピーしました');
+      await copyToClipboard(url);
+      toast(`${what}をコピーしました`);
     } catch {
       toast('コピーできませんでした', true);
     }
   };
-  const renew = async (ev: EventItem) => {
-    if (!confirm(`「${ev.title}」のリンクを作り直しますか? 今のリンクは開けなくなります`)) return;
-    try {
-      await api.renewLink(ev.id);
-      toast('リンクを作り直しました。新しいリンクを送り直してください');
-      await reload();
-    } catch (e) {
-      handleError(e);
-    }
-  };
-  const remove = async (ev: EventItem) => {
-    if (!confirm(`「${ev.title}」を削除しますか? リンクも開けなくなります`)) return;
-    try {
-      await api.deleteEvent(ev.id);
-      toast('削除しました');
-      await reload();
-    } catch (e) {
-      handleError(e);
-    }
-  };
+
+  if (view.name !== 'list') {
+    const current = view.name === 'edit' ? view.event : undefined;
+    return (
+      <div className="main main-wide">
+        <Editor
+          key={current?.id ?? 'new'}
+          event={current}
+          save={async (input, updatedAt) => {
+            if (!current && view.name === 'new') {
+              const created = await api.createEvent(input);
+              setView({ name: 'edit', event: created }); // 続けて直せるように (画像も足せる)
+              return created;
+            }
+            return api.saveEvent(current!.id, input, updatedAt ?? current!.updatedAt);
+          }}
+          getUpload={current ? () => api.imageUpload(current.id) : undefined}
+          onClose={() => {
+            setView({ name: 'list' });
+            void reload();
+          }}
+          onError={handleError}
+          onSaved={toast}
+        />
+        {toastView}
+      </div>
+    );
+  }
 
   return (
     <div className="shell">
@@ -143,7 +238,7 @@ function Admin({ onAuthError }: { onAuthError: () => void }) {
         <nav>
           <ul className="side-nav">
             <li>
-              <button className={view.name === 'list' ? 'active' : ''} onClick={() => setView({ name: 'list' })}>
+              <button className="active">
                 <IconCalendar />
                 <span className="grow">イベント一覧</span>
               </button>
@@ -157,50 +252,101 @@ function Admin({ onAuthError }: { onAuthError: () => void }) {
       </aside>
 
       <main className="main">
-        {view.name === 'list' && (
-          <>
-            <header className="page-head">
-              <h1 className="page-title">イベント</h1>
-              <div className="head-actions">
-                <button className="btn btn-primary phone-only" onClick={() => setView({ name: 'new' })}><IconPlus /> 作る</button>
-                <button className="btn btn-ghost phone-only" onClick={logout}>ログアウト</button>
-              </div>
-            </header>
-            {!events && <p className="muted">読み込み中…</p>}
-            {events?.length === 0 && (
-              <section className="card ev-empty">
-                <IconParty size={32} />
-                <p>まだイベントはありません</p>
-                <button className="btn btn-primary" onClick={() => setView({ name: 'new' })}><IconPlus /> イベントを作る</button>
-              </section>
-            )}
-            <ul className="ev-list">
-              {events?.map((ev) => (
-                <li key={ev.id} className="card ev-item">
-                  <div className="ev-item-main">
-                    <p className="muted small">{dateLabel(ev.date)}{ev.meetTime && ` ${ev.meetTime} 集合`}</p>
-                    <h2 className="card-title">{ev.title}</h2>
-                    <p className="muted small">
-                      項目 {ev.blocks.length} 個{ev.secretBlocks.length > 0 && ` · サプライズ ${ev.secretBlocks.length} 個 (${ev.hasPassphrase ? '合言葉あり' : '合言葉なし: 誰にも見えない'})`}
-                    </p>
-                  </div>
-                  <div className="ev-item-actions">
-                    <a className="btn btn-small" href={pageUrl(ev.key)} target="_blank" rel="noopener"><IconLink size={16} /> ページを開く</a>
-                    <button className="btn btn-small" onClick={() => void copy(ev)}><IconCopy size={16} /> リンクをコピー</button>
-                    <button className="btn btn-small" onClick={() => setView({ name: 'edit', event: ev })}>直す</button>
-                    <button className="btn btn-small" onClick={() => void renew(ev)}>リンクを作り直す</button>
-                    <button className="btn btn-small btn-danger-text" onClick={() => void remove(ev)}>削除</button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </>
+        <header className="page-head">
+          <h1 className="page-title">イベント</h1>
+          <div className="head-actions">
+            <button className="btn btn-primary phone-only" onClick={() => setView({ name: 'new' })}><IconPlus /> 作る</button>
+            <button className="btn btn-ghost phone-only" onClick={logout}>ログアウト</button>
+          </div>
+        </header>
+        {!events && <p className="muted">読み込み中…</p>}
+        {events?.length === 0 && (
+          <section className="card ev-empty">
+            <IconParty size={32} />
+            <p>まだイベントはありません</p>
+            <button className="btn btn-primary" onClick={() => setView({ name: 'new' })}><IconPlus /> イベントを作る</button>
+          </section>
         )}
-        {view.name === 'new' && <Editor onCancel={() => setView({ name: 'list' })} onSave={save} />}
-        {view.name === 'edit' && <Editor key={view.event.id} event={view.event} onCancel={() => setView({ name: 'list' })} onSave={save} />}
+        <ul className="ev-list">
+          {events?.map((ev) => (
+            <li key={ev.id} className="card ev-item">
+              <div className="ev-item-main">
+                <p className="muted small">{dateLabel(ev.date)}{ev.meetTime && ` ${ev.meetTime} 集合`}</p>
+                <h2 className="card-title">{ev.title}</h2>
+                <p className="muted small">
+                  部品 {ev.blocks.length} 個{ev.hiddenPages.length > 0 && ` · 隠しページ ${ev.hiddenPages.length} 個`}
+                </p>
+              </div>
+              <div className="ev-links">
+                <div className="ev-link-row">
+                  <span className="ev-link-label">見るリンク</span>
+                  <a className="btn btn-small" href={viewUrl(ev.key)} target="_blank" rel="noopener"><IconLink size={16} /> 開く</a>
+                  <button className="btn btn-small" onClick={() => void copy(viewUrl(ev.key), '見るリンク')}><IconCopy size={16} /> コピー</button>
+                  <button className="btn btn-small" onClick={() => confirm('見るリンクを作り直しますか? 今のリンクは開けなくなります') && void run(() => api.renewLink(ev.id, 'view'), '見るリンクを作り直しました。新しいリンクを送り直してください')}>作り直す</button>
+                </div>
+                <div className="ev-link-row">
+                  <span className="ev-link-label">編集用リンク</span>
+                  {ev.hasEditPasscode ? (
+                    <>
+                      <button className="btn btn-small" onClick={() => void copy(editUrl(ev.editKey), '編集用リンク')}><IconCopy size={16} /> コピー</button>
+                      <button className="btn btn-small" onClick={() => setPassFor(ev)}>パスコード</button>
+                      <button className="btn btn-small" onClick={() => confirm('編集用リンクを作り直しますか? 今のリンクは使えなくなります') && void run(() => api.renewLink(ev.id, 'edit'), '編集用リンクを作り直しました')}>作り直す</button>
+                    </>
+                  ) : (
+                    <button className="btn btn-small" onClick={() => setPassFor(ev)}><IconLock size={16} /> パスコードを決めて使う</button>
+                  )}
+                </div>
+              </div>
+              <div className="ev-item-actions">
+                <button className="btn btn-primary btn-small" onClick={() => setView({ name: 'edit', event: ev })}>編集</button>
+                <button className="btn btn-small btn-danger-text" onClick={() => confirm(`「${ev.title}」を削除しますか? リンクも開けなくなります`) && void run(() => api.deleteEvent(ev.id), '削除しました')}>削除</button>
+              </div>
+            </li>
+          ))}
+        </ul>
       </main>
 
-      {toastMsg && <div className={`toast${toastMsg.error ? ' toast-error' : ''}`} role="status">{toastMsg.text}</div>}
+      {passFor && (
+        <PasscodeDialog
+          event={passFor}
+          onClose={() => setPassFor(null)}
+          onSave={(code) =>
+            run(async () => {
+              await api.setEditPasscode(passFor.id, code);
+              setPassFor(null);
+            }, code ? '編集パスコードを決めました。編集用リンクとパスコードを別々に送ってください' : '編集用リンクを使えなくしました')
+          }
+        />
+      )}
+      {toastView}
     </div>
   );
 }
+
+function PasscodeDialog({ event, onClose, onSave }: { event: EventItem; onClose: () => void; onSave: (code: string | null) => Promise<void> }) {
+  const [code, setCode] = useState('');
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void onSave(code);
+  };
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <form className="sheet ev-unlock" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2 className="card-title">編集パスコード</h2>
+        <p className="small">
+          W-SSO のアカウントがない人も、編集用リンクとこのパスコードで「{event.title}」を直せるようになります。リンクとパスコードは別々に送ってください。
+        </p>
+        <input className="input" autoFocus value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" aria-label="編集パスコード (4 文字以上)" placeholder="4 文字以上" />
+        <div className="ev-unlock-actions">
+          {event.hasEditPasscode && (
+            <button type="button" className="btn btn-danger-text" onClick={() => void onSave(null)}>編集用リンクを使えなくする</button>
+          )}
+          <span className="grow" />
+          <button type="button" className="btn" onClick={onClose}>閉じる</button>
+          <button className="btn btn-primary" disabled={code.trim().length < 4}>決める</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
