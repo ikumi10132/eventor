@@ -4,6 +4,7 @@ import {
   THEME_COLORS,
   type Block,
   type BlockType,
+  type EventDraft,
   type EventInput,
   type EventItem,
   type HiddenPageInput,
@@ -30,6 +31,7 @@ import {
   IconLock,
   IconPalette,
   IconPlus,
+  IconSparkle,
   IconTeams,
   IconText,
   IconTimeline,
@@ -132,10 +134,41 @@ interface Props {
   onSaved: (msg: string) => void;
   /** 上のバーに出す目印 (編集用リンクのときなど) */
   badge?: string;
+  /** AI で下書き (W-SSO の人だけ。編集用リンクではなし) */
+  aiDraft?: (prompt: string) => Promise<EventDraft>;
+}
+
+type AiMode = 'replace' | 'append';
+
+/** AI の下書きを、今の内容に入れる */
+function applyDraft(cur: EventInput, d: EventDraft, mode: AiMode): EventInput {
+  const pages: HiddenPageInput[] = d.hiddenPages.map((p) => ({ ...p, passphrase: '' }));
+  if (mode === 'replace') {
+    return {
+      ...cur,
+      title: d.title || cur.title,
+      date: d.date || cur.date,
+      meetTime: d.meetTime || cur.meetTime,
+      meetPlace: d.meetPlace || cur.meetPlace,
+      theme: d.theme,
+      blocks: d.blocks,
+      hiddenPages: [...cur.hiddenPages, ...pages],
+    };
+  }
+  // 下に足す: 基本の項目は空のところだけ埋める
+  return {
+    ...cur,
+    title: cur.title || d.title,
+    date: cur.date || d.date,
+    meetTime: cur.meetTime || d.meetTime,
+    meetPlace: cur.meetPlace || d.meetPlace,
+    blocks: [...cur.blocks, ...d.blocks],
+    hiddenPages: [...cur.hiddenPages, ...pages],
+  };
 }
 
 /** イベントを作る・直す画面 (左で部品を組み立て、右でプレビュー) */
-export function Editor({ event, save, getUpload, onClose, onError, onSaved, badge }: Props) {
+export function Editor({ event, save, getUpload, onClose, onError, onSaved, badge, aiDraft }: Props) {
   const [saved, setSaved] = useState<EventItem | undefined>(event);
   const [draft, setDraft] = useState<EventInput>(() => (event ? fromItem(event) : empty()));
   const [saving, setSaving] = useState(false);
@@ -147,6 +180,9 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, badg
     setDraft((d) => ({ ...d, ...patch }));
     setDirty(true);
   };
+  const [aiOpen, setAiOpen] = useState(false);
+  /** AI の下書きを入れる前の内容 (元に戻すため) */
+  const [beforeAi, setBeforeAi] = useState<{ draft: EventInput; dirty: boolean } | null>(null);
   const hasPass = useMemo(() => new Set(saved?.hiddenPages.filter((p) => p.hasPassphrase).map((p) => p.id)), [saved]);
 
   const problem =
@@ -165,6 +201,7 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, badg
       setSaved(next);
       setDraft(fromItem(next)); // 合言葉の入力欄を閉じる (「設定済み」にする)
       setDirty(false);
+      setBeforeAi(null);
       onSaved('保存しました');
     } catch (err) {
       onError(err);
@@ -182,6 +219,21 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, badg
 
   return (
     <form className="builder" onSubmit={submit}>
+      {aiOpen && aiDraft && (
+        <AiDraftDialog
+          hasContent={draft.blocks.length > 0}
+          run={aiDraft}
+          onClose={() => setAiOpen(false)}
+          onError={onError}
+          onDone={(d, mode) => {
+            setBeforeAi({ draft, dirty });
+            setDraft(applyDraft(draft, d, mode));
+            setDirty(true);
+            setAiOpen(false);
+            setPane('preview');
+          }}
+        />
+      )}
       <header className="md-top-bar builder-bar">
         <IconButton label="戻る" onClick={close}><IconBack /></IconButton>
         <div className="md-top-title">
@@ -198,6 +250,32 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, badg
 
       <div className={`builder-body pane-${pane}`}>
         <div className="builder-edit">
+          {aiDraft && !beforeAi && (
+            <button type="button" className="ai-cta" onClick={() => setAiOpen(true)}>
+              <span className="ai-cta-icon"><IconSparkle size={22} /></span>
+              <span className="ai-cta-text">
+                <strong>AI で下書き</strong>
+                <span>どんなイベントかを書くと、ページの下書きを作ります</span>
+              </span>
+            </button>
+          )}
+          {beforeAi && (
+            <div className="ai-banner" role="status">
+              <IconSparkle size={20} />
+              <span>AI の下書きを入れました。内容を確かめて、直してから保存してください。{draft.hiddenPages.some((p) => !hasPass.has(p.id) && !p.passphrase?.trim()) && '隠しページには合言葉を入れてください。'}</span>
+              <button
+                type="button"
+                className="md-btn md-text"
+                onClick={() => {
+                  setDraft(beforeAi.draft);
+                  setDirty(beforeAi.dirty);
+                  setBeforeAi(null);
+                }}
+              >
+                元に戻す
+              </button>
+            </div>
+          )}
           <Panel icon={<IconCalendar />} title="基本">
             <TextField label="イベント名" value={draft.title} maxLength={60} onChange={(title) => set({ title })} />
             <div className="md-row">
@@ -300,6 +378,54 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, badg
         </aside>
       </div>
     </form>
+  );
+}
+
+/** AI に、どんなイベントかを伝えるダイアログ */
+function AiDraftDialog(props: { hasContent: boolean; run: (prompt: string) => Promise<EventDraft>; onClose: () => void; onError: (e: unknown) => void; onDone: (d: EventDraft, mode: AiMode) => void }) {
+  const [prompt, setPrompt] = useState('');
+  const [mode, setMode] = useState<AiMode>(props.hasContent ? 'append' : 'replace');
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try {
+      props.onDone(await props.run(prompt.trim()), mode);
+    } catch (e) {
+      props.onError(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title="AI で下書き"
+      icon={<IconSparkle size={24} />}
+      onClose={() => !busy && props.onClose()}
+      actions={
+        <>
+          <button type="button" className="md-btn md-text" onClick={props.onClose} disabled={busy}>やめる</button>
+          <button type="button" className="md-btn md-filled" onClick={go} disabled={busy || !prompt.trim()}>
+            {busy ? '作っています…' : '下書きを作る'}
+          </button>
+        </>
+      }
+    >
+      <p className="md-body-muted">日時・集合場所・やること・チーム分け・持ち物などを、思いつくまま書いてください。内緒にしたいことは「〜には内緒」と書くと、隠しページに分けます。</p>
+      <TextField
+        label="どんなイベント?"
+        value={prompt}
+        onChange={setPrompt}
+        multiline
+        rows={7}
+        maxLength={2000}
+        autoFocus
+        support="例: 春のお花見。11 時に公園の入口に集合。持ち物はレジャーシートと飲み物。2 チームに分かれてクイズ大会"
+      />
+      {props.hasContent && (
+        <Segmented label="今のページ" value={mode} onChange={setMode} options={[{ value: 'append', label: '下に足す' }, { value: 'replace', label: '置き換える' }]} />
+      )}
+      <p className="md-caption">書いた内容は AI (Amazon Bedrock の Claude) に送られます。1 日 20 回まで。保存はされないので、見て直してから保存してください。</p>
+      {busy && <div className="ai-progress" role="progressbar" aria-label="AI が下書きを作っています" />}
+    </Dialog>
   );
 }
 

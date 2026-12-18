@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "^3.1161.0",
+    "@aws-sdk/client-lambda": "^3.1193.0",
     "@aws-sdk/client-s3": "^3.1193.0",
     "@aws-sdk/lib-dynamodb": "^3.1161.0",
     "@aws-sdk/s3-presigned-post": "^3.1193.0",
@@ -15,5 +16,9 @@
     "@types/node": "^26.6.6",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@anthropic-ai/bedrock-sdk": "^1.4.0",
+    "@anthropic-ai/sdk": "^1.22.0"
   }
 }

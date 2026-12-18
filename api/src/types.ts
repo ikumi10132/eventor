@@ -112,3 +112,24 @@ export interface ImageUpload {
   /** アップロード後にページで使う場所 */
   src: string;
 }
+
+/** AI が作った下書き (保存はしない。編集画面に入れて、見て直してから保存する) */
+export interface EventDraft {
+  title: string;
+  /** YYYY-MM-DD (説明に日付がなければ空) */
+  date: string;
+  meetTime: string;
+  meetPlace: string;
+  theme: Theme;
+  blocks: Block[];
+  /** 合言葉はなし (編集画面で決める) */
+  hiddenPages: { id: string; name: string; title: string; blocks: Block[] }[];
+}
+
+/** AI の依頼の状態 */
+export interface AiJobView<R = unknown> {
+  id: string;
+  status: 'pending' | 'done' | 'error';
+  result?: R;
+  message?: string;
+}

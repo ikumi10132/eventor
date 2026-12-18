@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { LambdaClient } from '@aws-sdk/client-lambda';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 
 // 画像の署名付き POST は手元で計算できる (通信しない)。そのための仮の認証情報
@@ -11,8 +12,11 @@ process.env.AWS_SECRET_ACCESS_KEY = 'test';
 process.env.IMAGE_BUCKET = 'eventor-images-test';
 
 const { handler } = await import('../src/handler.js');
+const { runJob } = await import('../src/ai-worker.js');
+const { AiError } = await import('../src/ai.js');
+const { sanitizeDraft } = await import('../src/logic.js');
 const { checkSecret, hashSecret, InputError, safeUrl, validateEvent } = await import('../src/logic.js');
-import type { EventInput, EventItem, HiddenPageView, ImageUpload, PublicEvent } from '../src/types.js';
+import type { AiJobView, EventDraft, EventInput, EventItem, HiddenPageView, ImageUpload, PublicEvent } from '../src/types.js';
 
 // ---- DynamoDB をメモリ上の簡易版に差し替える ----
 type Item = Record<string, unknown> & { PK: string; SK: string };
@@ -38,6 +42,23 @@ function checkPut(i: { Item: Item; ConditionExpression?: string; ExpressionAttri
       checkPut(i);
       store.set(k(i.Item), structuredClone(i.Item));
       return {};
+    case 'UpdateCommand': {
+      // AI の回数 (ADD) と、ジョブの終わり (SET ... REMOVE) だけに対応
+      const cur = store.get(k(i.Key));
+      const n = i.ExpressionAttributeNames ?? {};
+      const v = i.ExpressionAttributeValues ?? {};
+      if (i.UpdateExpression.startsWith('ADD')) {
+        const count = (cur?.[n['#c']] as number | undefined) ?? 0;
+        if (cur && count >= v[':limit']) throw condFail();
+        store.set(k(i.Key), { ...i.Key, ...cur, [n['#c']]: count + v[':one'], [n['#t']]: v[':ttl'] });
+      } else {
+        if (!cur) throw new Error('no item');
+        const next: Item = { ...cur, [n['#s']]: v[':s'], [n['#r']]: v[':r'], [n['#m']]: v[':m'] };
+        delete next[n['#i']];
+        store.set(k(i.Key), next);
+      }
+      return {};
+    }
     case 'DeleteCommand':
       store.delete(k(i.Key));
       return {};
@@ -59,7 +80,15 @@ function checkPut(i: { Item: Item; ConditionExpression?: string; ExpressionAttri
   }
 };
 
-async function call<T>(routeKey: string, opts: { body?: unknown; id?: string; key?: string; groups?: string | null; ip?: string } = {}) {
+// ---- ワーカー Lambda の起動は記録だけする ----
+const invoked: string[] = [];
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+(LambdaClient.prototype as any).send = async (cmd: { input: { Payload: Uint8Array } }) => {
+  invoked.push((JSON.parse(Buffer.from(cmd.input.Payload).toString()) as { jobId: string }).jobId);
+  return {};
+};
+
+async function call<T>(routeKey: string, opts: { body?: unknown; id?: string; key?: string; groups?: string | null; ip?: string; sub?: string } = {}) {
   const res = (await handler({
     routeKey,
     headers: {},
@@ -68,7 +97,7 @@ async function call<T>(routeKey: string, opts: { body?: unknown; id?: string; ke
     pathParameters: { ...(opts.id && { id: opts.id }), ...(opts.key && { key: opts.key }) },
     requestContext: {
       http: { sourceIp: opts.ip ?? '203.0.113.1' },
-      ...(opts.groups === null ? {} : { authorizer: { jwt: { claims: { sub: 'admin-1', 'cognito:groups': opts.groups ?? '[app-eventor]' } } } }),
+      ...(opts.groups === null ? {} : { authorizer: { jwt: { claims: { sub: opts.sub ?? 'admin-1', 'cognito:groups': opts.groups ?? '[app-eventor]' } } } }),
     },
   } as unknown as APIGatewayProxyEventV2)) as APIGatewayProxyStructuredResultV2;
   return { status: res.statusCode!, body: JSON.parse(res.body as string) as T, headers: res.headers };
@@ -98,7 +127,10 @@ const sample: EventInput = {
 };
 const create = async () => (await call<EventItem>('POST /api/events', { body: { event: sample } })).body;
 
-beforeEach(() => store.clear());
+beforeEach(() => {
+  store.clear();
+  invoked.length = 0;
+});
 
 test('入力チェック: 部品・テーマ・隠しページ。https 以外のリンクや、ほかの画像は使えない', () => {
   const e = validateEvent(sample, 'ev1');
@@ -219,4 +251,84 @@ test('リンクを作り直すと古いリンクは開けない。削除する�
   assert.equal((await call('DELETE /api/events/{id}', { id: ev.id })).status, 200);
   assert.equal((await call('GET /api/p/{key}', { key: view.body.key, groups: null })).status, 404);
   assert.equal((await call('POST /api/edit/{key}/open', { key: edit.body.editKey, groups: null, body: { passcode: 'kanji2026' } })).status, 404);
+});
+
+test('AI の下書き: 保存と同じ決まりで整え、画像・ボタンは入れない。崩れた日付・時刻は空にする', () => {
+  const d = sanitizeDraft({
+    title: '  忘れ物の会 ',
+    date: '2026-13-01',
+    meetTime: '9:05',
+    meetPlace: '駅',
+    theme: { color: 'nope', background: 'dots' },
+    blocks: [
+      { type: 'heading', id: 'evil id!', text: 'ようこそ', size: 'l' },
+      { type: 'timeline', title: '予定', items: [{ time: '7:30', text: '集合' }, { time: '25:00', text: 'おわり' }] },
+      { type: 'button', label: 'x', url: 'javascript:alert(1)' },
+      { type: 'image', src: '/img/x/aaaaaaaaaaaaaaaa.jpg', alt: '', caption: '' },
+    ],
+    hiddenPages: [{ name: '内緒', title: 'サプライズ', blocks: [{ type: 'section', title: 'ケーキ', body: '買う' }], passphrase: 'x' }],
+  });
+  assert.equal(d.title, '忘れ物の会');
+  assert.equal(d.date, '');
+  assert.equal(d.meetTime, '09:05');
+  assert.deepEqual(d.theme, { color: 'pink', background: 'dots' });
+  assert.deepEqual(d.blocks.map((b) => b.type), ['heading', 'timeline']);
+  assert.notEqual(d.blocks[0]!.id, 'evil id!');
+  const tl = d.blocks[1] as Extract<EventDraft['blocks'][number], { type: 'timeline' }>;
+  assert.deepEqual(tl.items, [{ time: '07:30', text: '集合' }, { time: '', text: 'おわり' }]);
+  assert.equal(d.hiddenPages.length, 1);
+  assert.equal('passphrase' in d.hiddenPages[0]!, false);
+});
+
+test('AI の下書き: W-SSO の人だけ。依頼は非同期で、結果は本人だけが見られる。1 日 20 回まで', async () => {
+  // 編集用リンクやログインなしでは使えない
+  assert.equal((await call('POST /api/ai/draft', { groups: null, body: { prompt: 'x' } })).status, 401);
+  assert.equal((await call('POST /api/ai/draft', { groups: '[other]', body: { prompt: 'x' } })).status, 403);
+  assert.equal((await call('POST /api/ai/draft', { body: { prompt: '  ' } })).status, 400);
+  assert.equal((await call('POST /api/ai/draft', { body: { prompt: 'あ'.repeat(2001) } })).status, 400);
+
+  const started = await call<AiJobView>('POST /api/ai/draft', { body: { prompt: '12/30 に忘年会。16:30 駅に集合' } });
+  assert.equal(started.status, 202);
+  assert.equal(started.body.status, 'pending');
+  assert.deepEqual(invoked, [started.body.id]);
+  // ほかの人には見えない
+  assert.equal((await call('GET /api/ai/jobs/{id}', { id: started.body.id, sub: 'someone-else' })).status, 404);
+
+  let asked = '';
+  await runJob(started.body.id, async (input) => {
+    asked = input.prompt;
+    assert.ok(input.schema);
+    return {
+      text: JSON.stringify({ title: '忘年会', date: '2026-12-30', meetTime: '16:30', meetPlace: '駅', theme: { color: 'red', background: 'confetti' }, blocks: [{ type: 'divider' }], hiddenPages: [] }),
+      model: 'test',
+      inputTokens: 1,
+      outputTokens: 1,
+    };
+  });
+  assert.match(asked, /16:30 駅に集合/);
+  const done = await call<AiJobView<EventDraft>>('GET /api/ai/jobs/{id}', { id: started.body.id });
+  assert.equal(done.body.status, 'done');
+  assert.equal(done.body.result?.title, '忘年会');
+  assert.equal(done.body.result?.blocks[0]?.type, 'divider');
+  // 終わったら入力は残さない
+  assert.equal(store.get(`AIJOB|${started.body.id}`)?.input, undefined);
+
+  // AI のエラーは画面に出せる文だけ返す
+  const failed = await call<AiJobView>('POST /api/ai/draft', { body: { prompt: 'x' } });
+  await runJob(failed.body.id, async () => {
+    throw new AiError('AI がこの内容には答えられませんでした');
+  });
+  assert.deepEqual((await call<AiJobView>('GET /api/ai/jobs/{id}', { id: failed.body.id })).body.message, 'AI がこの内容には答えられませんでした');
+  const crashed = await call<AiJobView>('POST /api/ai/draft', { body: { prompt: 'x' } });
+  await runJob(crashed.body.id, async () => {
+    throw new Error('secret internal detail');
+  });
+  assert.doesNotMatch((await call<AiJobView>('GET /api/ai/jobs/{id}', { id: crashed.body.id })).body.message ?? '', /secret/);
+
+  for (let i = 3; i < 20; i++) assert.equal((await call('POST /api/ai/draft', { body: { prompt: 'x' } })).status, 202);
+  const over = await call<{ message: string }>('POST /api/ai/draft', { body: { prompt: 'x' } });
+  assert.equal(over.status, 429);
+  assert.match(over.body.message, /1 日 20 回/);
+  // 別の人は別に数える
+  assert.equal((await call('POST /api/ai/draft', { sub: 'admin-2', body: { prompt: 'x' } })).status, 202);
 });

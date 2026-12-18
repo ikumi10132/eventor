@@ -8,6 +8,7 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -106,6 +107,40 @@ export class EventorStack extends cdk.Stack {
     table.grantReadWriteData(fn);
     // 署名付き POST を作るため (アップロードは画面から直接。/img/ の下だけ)
     imageBucket.grantPut(fn, 'img/*');
+
+    // ---------- AI (Amazon Bedrock の Claude) ----------
+    // AI の答えは 30 秒を超えることがあり、API Gateway (30 秒で切れる) では待てない。
+    // API は依頼を保存してワーカーを非同期で起動し、画面が数秒ごとに結果を取りに来る
+    const aiWorker = new nodejs.NodejsFunction(this, 'AiWorker', {
+      entry: path.join(root, 'api/src/ai-worker.ts'),
+      projectRoot: root,
+      depsLockFilePath: path.join(root, 'package-lock.json'),
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(90),
+      environment: {
+        TABLE_NAME: table.tableName,
+        // モデルは cdk.json の aiModel で変えられる (Bedrock のモデル ID)
+        AI_MODEL: this.node.tryGetContext('aiModel') ?? 'anthropic.claude-sonnet-5-5',
+        NODE_OPTIONS: '--enable-source-maps',
+      },
+      // 失敗しても自動でやり直さない (同じ依頼で 2 回お金がかからないように)
+      retryAttempts: 0,
+      bundling: { minify: true, sourceMap: true, externalModules: [] },
+      logGroup: new logs.LogGroup(this, 'AiWorkerLogs', { retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY }),
+    });
+    table.grantReadWriteData(aiWorker);
+    // Bedrock (bedrock-mantle) で Claude を呼ぶ権限。リージョンは selected Region だけ
+    aiWorker.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['bedrock-mantle:CreateInference'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
+      }),
+    );
+    aiWorker.grantInvoke(fn);
+    fn.addEnvironment('AI_WORKER', aiWorker.functionName);
     // 家計簿: 割り勘にした明細に印を付け、相手の家計簿に負担分を作る (明細とカテゴリーの読み書きだけ)。
     // Query は相手のカテゴリーの一覧を読むため (同じ名前のカテゴリーを探す)
     const authorizer = new HttpJwtAuthorizer('WssoAuthorizer', `https://cognito-idp.${this.region}.amazonaws.com/${wssoPoolId}`, {
@@ -139,6 +174,9 @@ export class EventorStack extends cdk.Stack {
     // イベントのページ (ログイン不要。鍵は推測できない乱数。合言葉の間違いは 15 分に 5 回まで)
     api.addRoutes({ path: '/api/events/{id}/images', methods: [POST], integration });
     api.addRoutes({ path: '/api/events/{id}/edit-passcode', methods: [PUT], integration });
+    // AI の下書き (W-SSO の人だけ。1 人 1 日 20 回まで)
+    api.addRoutes({ path: '/api/ai/draft', methods: [POST], integration });
+    api.addRoutes({ path: '/api/ai/jobs/{id}', methods: [GET], integration });
     // 見るページ (ログイン不要。鍵は推測できない乱数。合言葉の間違いは 15 分に 5 回まで)
     const none = new apigw.HttpNoneAuthorizer();
     api.addRoutes({ path: '/api/p/{key}', methods: [GET], integration, authorizer: none });

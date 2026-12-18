@@ -1,6 +1,6 @@
 // 入力チェックと、合言葉・リンクの鍵の扱い (AWS を使わない部分。テストしやすいように分けている)
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { THEME_BACKGROUNDS, THEME_COLORS, type Block, type EventInput, type HiddenPageInput, type Team, type Theme } from './types.js';
+import { THEME_BACKGROUNDS, THEME_COLORS, type Block, type EventDraft, type EventInput, type HiddenPageInput, type Team, type Theme } from './types.js';
 
 export class InputError extends Error {}
 
@@ -157,6 +157,59 @@ export function validateEvent(v: unknown, eventId?: string): EventInput {
     blocks: validateBlocks(o.blocks, eventId),
     hiddenPages: hiddenPages(o.hiddenPages, eventId),
     entranceTaps: Number.isInteger(taps) && taps >= 3 && taps <= 10 ? taps : 5,
+  };
+}
+
+/** AI の下書きで使ってよい部品 (画像・リンクのボタンは、AI がありもしない URL を作らないように除く) */
+export const DRAFT_BLOCK_TYPES = ['heading', 'section', 'teams', 'timeline', 'checklist', 'divider'] as const;
+
+/**
+ * AI の下書きを、保存するときと同じ決まりで整える。
+ * 形の小さな崩れ (時刻の書き方など) はエラーにせず直す。日付・時刻が正しくなければ空にする
+ */
+export function sanitizeDraft(v: unknown): EventDraft {
+  const o = obj(v);
+  const cleanBlocks = (bs: unknown): Block[] =>
+    validateBlocks(
+      arr(bs)
+        .filter((b) => (DRAFT_BLOCK_TYPES as readonly unknown[]).includes(obj(b).type))
+        .slice(0, LIMITS.blocks)
+        .map((b) => {
+          const x = { ...obj(b) };
+          delete x.id; // id はこちらで付ける
+          if (x.type === 'timeline') {
+            x.items = arr(x.items)
+              .slice(0, LIMITS.items)
+              .map((i) => {
+                const it = obj(i);
+                const time = text(it.time, 5).replace(/^(\d):/, '0$1:');
+                return { time: TIME_RE.test(time) ? time : '', text: it.text };
+              });
+          }
+          if (x.type === 'checklist') x.items = arr(x.items).slice(0, LIMITS.items);
+          if (x.type === 'teams') {
+            x.teams = arr(x.teams)
+              .slice(0, LIMITS.teams)
+              .map((t) => ({ ...obj(t), members: arr(obj(t).members).slice(0, LIMITS.members) }));
+          }
+          return x;
+        }),
+    );
+  const date = text(o.date, 10);
+  const meetTime = text(o.meetTime, 5).replace(/^(\d):/, '0$1:');
+  return {
+    title: text(o.title, 60),
+    date: DATE_RE.test(date) ? date : '',
+    meetTime: TIME_RE.test(meetTime) ? meetTime : '',
+    meetPlace: text(o.meetPlace, 60),
+    theme: theme(o.theme),
+    blocks: cleanBlocks(o.blocks),
+    hiddenPages: arr(o.hiddenPages)
+      .slice(0, LIMITS.hiddenPages)
+      .map((p) => {
+        const x = obj(p);
+        return { id: newId(), name: text(x.name, 30) || '隠しページ', title: text(x.title, 60), blocks: cleanBlocks(x.blocks) };
+      }),
   };
 }
 

@@ -1,11 +1,15 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import * as db from './db.js';
+import { AiLimitError, jobView, jstDate, startJob, useQuota } from './ai-jobs.js';
+import { DRAFT_PROMPT_MAX, type DraftInput } from './ai-tasks.js';
 import { imageUpload } from './images.js';
 import { checkNewSecret, checkSecret, InputError, KEY_RE, MAX_FAILS, validateEvent } from './logic.js';
 import type { HiddenPageView, PublicEvent } from './types.js';
 
 /** W-SSO のグループ。このグループの人 (と管理者) は、すべてのイベントを作る・直す・消すことができる */
 const APP_GROUP = 'app-eventor';
+/** AI の下書きは 1 人 1 日この回数まで (使いすぎ・費用の上がりすぎを防ぐ) */
+const AI_DAILY_LIMIT = 20;
 
 class HttpError extends Error {
   constructor(
@@ -138,6 +142,25 @@ async function editLinkRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayP
 // ---------- 管理画面 (W-SSO) ----------
 
 async function adminRoute(event: APIGatewayProxyEventV2WithJWTAuthorizer, sub: string): Promise<APIGatewayProxyStructuredResultV2> {
+  // AI の下書き (W-SSO の人だけ。編集用リンクからは使えない)
+  if (event.routeKey === 'POST /api/ai/draft') {
+    const prompt = parseBody(event).prompt;
+    if (typeof prompt !== 'string' || !prompt.trim()) throw new HttpError(400, 'どんなイベントかを書いてください');
+    if (prompt.length > DRAFT_PROMPT_MAX) throw new HttpError(400, `説明は ${DRAFT_PROMPT_MAX} 文字までにしてください`);
+    try {
+      await useQuota(sub, AI_DAILY_LIMIT);
+    } catch (e) {
+      if (e instanceof AiLimitError) throw new HttpError(429, e.message);
+      throw e;
+    }
+    const input: DraftInput = { prompt: prompt.trim(), today: jstDate() };
+    return json(202, await startJob('draft', sub, input));
+  }
+  if (event.routeKey === 'GET /api/ai/jobs/{id}') {
+    const job = await jobView(event.pathParameters?.id ?? '', sub);
+    if (!job) throw new HttpError(404, 'AI の依頼が見つかりません');
+    return json(200, job);
+  }
   if (event.routeKey === 'GET /api/events') return json(200, (await db.listEvents()).map(db.toItem));
   if (event.routeKey === 'POST /api/events') {
     // 新しく作るときはまだイベントがないので、画像は保存してから足す

@@ -1,4 +1,4 @@
-import type { EventInput, EventItem, HiddenPageView, ImageUpload, PublicEvent } from '../../api/src/types';
+import type { AiJobView, EventDraft, EventInput, EventItem, HiddenPageView, ImageUpload, PublicEvent } from '../../api/src/types';
 import { getConfig } from './config';
 import { getAccessToken } from './wsso-client';
 
@@ -32,6 +32,20 @@ async function admin<T>(method: string, path: string, body?: unknown): Promise<T
   return request<T>(method, path, body, token);
 }
 const enc = encodeURIComponent;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** AI の依頼が終わるまで、数秒ごとに結果を取りに行く (AI は 30 秒以上かかることがあるため) */
+async function waitJob<R>(job: AiJobView): Promise<R> {
+  const started = Date.now();
+  let cur = job;
+  while (cur.status === 'pending') {
+    if (Date.now() - started > 3 * 60_000) throw new Error('AI の答えが返ってきませんでした。もう一度お試しください');
+    await sleep(2500);
+    cur = await admin<AiJobView>('GET', `/ai/jobs/${enc(job.id)}`);
+  }
+  if (cur.status === 'error') throw new Error(cur.message ?? 'AI でエラーが発生しました');
+  return cur.result as R;
+}
 
 export const api = {
   events: () => admin<EventItem[]>('GET', '/events'),
@@ -41,6 +55,8 @@ export const api = {
   setEditPasscode: (id: string, passcode: string | null) => admin<EventItem>('PUT', `/events/${enc(id)}/edit-passcode`, { passcode }),
   renewLink: (id: string, kind: 'view' | 'edit') => admin<EventItem>('POST', `/events/${enc(id)}/renew-link`, { kind }),
   deleteEvent: (id: string) => admin<{ ok: true }>('DELETE', `/events/${enc(id)}`),
+  /** AI で下書き (保存はしない) */
+  aiDraft: async (prompt: string) => waitJob<EventDraft>(await admin<AiJobView>('POST', '/ai/draft', { prompt })),
 };
 
 /** 編集用リンク (ログイン不要、編集パスコードが必要) */
