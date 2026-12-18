@@ -15,19 +15,40 @@ import {
 import { uploadImage } from '../image';
 import { BACKGROUND_LABELS, COLOR_LABELS, COLOR_SWATCH } from '../themes';
 import { EventView } from './EventView';
-import { IconLock, IconPlus } from './Icons';
+import {
+  IconBack,
+  IconButtonBlock,
+  IconCalendar,
+  IconCheck,
+  IconChecklist,
+  IconClose,
+  IconDivider,
+  IconDown,
+  IconEye,
+  IconHeading,
+  IconImage,
+  IconLock,
+  IconPalette,
+  IconPlus,
+  IconTeams,
+  IconText,
+  IconTimeline,
+  IconTrash,
+  IconUp,
+} from './Icons';
+import { Dialog, IconButton, Segmented, TextField } from './md';
 
 const newId = () => Math.random().toString(36).slice(2, 12);
 
-const BLOCK_LABELS: Record<BlockType, string> = {
-  heading: '大きな見出し',
-  section: '文章',
-  teams: 'チーム分け',
-  timeline: 'タイムテーブル',
-  checklist: 'チェックリスト',
-  button: 'ボタン',
-  divider: '区切り線',
-  image: '画像',
+const BLOCK_INFO: Record<BlockType, { label: string; icon: (size?: number) => ReactNode; hint: string }> = {
+  heading: { label: '大きな見出し', icon: (s) => <IconHeading size={s} />, hint: 'ページの区切りに' },
+  section: { label: '文章', icon: (s) => <IconText size={s} />, hint: 'ルールやお知らせ' },
+  teams: { label: 'チーム分け', icon: (s) => <IconTeams size={s} />, hint: 'チームとメンバー' },
+  timeline: { label: 'タイムテーブル', icon: (s) => <IconTimeline size={s} />, hint: '時刻ごとの予定' },
+  checklist: { label: 'チェックリスト', icon: (s) => <IconChecklist size={s} />, hint: '持ち物など' },
+  button: { label: 'ボタン', icon: (s) => <IconButtonBlock size={s} />, hint: 'リンクを開く' },
+  divider: { label: '区切り線', icon: (s) => <IconDivider size={s} />, hint: '' },
+  image: { label: '画像', icon: (s) => <IconImage size={s} />, hint: '写真やイラスト' },
 };
 
 function newBlock(type: BlockType): Block {
@@ -49,6 +70,28 @@ function newBlock(type: BlockType): Block {
       return { type, id };
     case 'image':
       return { type, id, src: '', alt: '', caption: '' };
+  }
+}
+
+/** 折りたたんだ部品に出す一言 */
+function summary(b: Block): string {
+  switch (b.type) {
+    case 'heading':
+      return b.text || '(文字なし)';
+    case 'section':
+      return b.title || b.body.split('\n')[0] || '(空)';
+    case 'teams':
+      return `${b.title || 'チーム分け'} · ${b.teams.length} チーム`;
+    case 'timeline':
+      return `${b.title || 'タイムテーブル'} · ${b.items.filter((i) => i.text || i.time).length} 件`;
+    case 'checklist':
+      return `${b.title || 'チェックリスト'} · ${b.items.filter(Boolean).length} 件`;
+    case 'button':
+      return b.label || '(文字なし)';
+    case 'divider':
+      return '';
+    case 'image':
+      return b.caption || (b.src ? '画像' : '(未選択)');
   }
 }
 
@@ -87,12 +130,12 @@ interface Props {
   onClose: () => void;
   onError: (e: unknown) => void;
   onSaved: (msg: string) => void;
-  /** 見出しの横に出すもの (編集用リンクのときの説明など) */
-  headExtra?: ReactNode;
+  /** 上のバーに出す目印 (編集用リンクのときなど) */
+  badge?: string;
 }
 
 /** イベントを作る・直す画面 (左で部品を組み立て、右でプレビュー) */
-export function Editor({ event, save, getUpload, onClose, onError, onSaved, headExtra }: Props) {
+export function Editor({ event, save, getUpload, onClose, onError, onSaved, badge }: Props) {
   const [saved, setSaved] = useState<EventItem | undefined>(event);
   const [draft, setDraft] = useState<EventInput>(() => (event ? fromItem(event) : empty()));
   const [saving, setSaving] = useState(false);
@@ -134,56 +177,38 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, head
     onClose();
   };
 
-  const previewEvent: PublicEvent = { ...draft, entranceTaps: draft.entranceTaps };
   const previewHidden = draft.hiddenPages.filter((p) => p.id === previewPage).map(({ id, title, blocks }) => ({ id, title, blocks }));
+  const previewEvent: PublicEvent = { ...draft };
 
   return (
     <form className="builder" onSubmit={submit}>
-      <header className="builder-head">
-        <div className="builder-title">
-          <button type="button" className="btn btn-small" onClick={close}>← 戻る</button>
-          <h1 className="page-title">{saved ? '編集' : 'イベントを作る'}</h1>
-          {headExtra}
+      <header className="md-top-bar builder-bar">
+        <IconButton label="戻る" onClick={close}><IconBack /></IconButton>
+        <div className="md-top-title">
+          <span className="md-top-headline">{draft.title || (saved ? '編集' : '新しいイベント')}</span>
+          {badge && <span className="md-badge-chip">{badge}</span>}
         </div>
-        <div className="builder-actions">
-          <div className="segmented small-seg phone-only" role="radiogroup" aria-label="表示">
-            <button type="button" role="radio" aria-checked={pane === 'edit'} className={pane === 'edit' ? 'active' : ''} onClick={() => setPane('edit')}>編集</button>
-            <button type="button" role="radio" aria-checked={pane === 'preview'} className={pane === 'preview' ? 'active' : ''} onClick={() => setPane('preview')}>プレビュー</button>
-          </div>
-          <button className="btn btn-primary" disabled={saving || !dirty}>{saving ? '保存中…' : dirty ? '保存' : '保存済み'}</button>
+        <div className="builder-pane-switch">
+          <Segmented label="表示" value={pane} onChange={setPane} options={[{ value: 'edit', label: '編集' }, { value: 'preview', label: 'プレビュー' }]} />
         </div>
+        <button className="md-btn md-filled" disabled={saving || !dirty}>
+          {saving ? '保存中…' : dirty ? '保存' : <><IconCheck size={18} /> 保存済み</>}
+        </button>
       </header>
 
       <div className={`builder-body pane-${pane}`}>
         <div className="builder-edit">
-          <section className="card">
-            <h2 className="card-title">基本</h2>
-            <label className="field">
-              <span>イベント名</span>
-              <input className="input" maxLength={60} value={draft.title} onChange={(e) => set({ title: e.target.value })} placeholder="例: 2026 年末パーティー" />
-            </label>
-            <div className="field-row">
-              <label className="field">
-                <span>日付</span>
-                <input className="input" type="date" value={draft.date} onChange={(e) => set({ date: e.target.value })} />
-              </label>
-              <label className="field">
-                <span>集合時刻</span>
-                <input className="input" type="time" value={draft.meetTime} onChange={(e) => set({ meetTime: e.target.value })} />
-              </label>
+          <Panel icon={<IconCalendar />} title="基本">
+            <TextField label="イベント名" value={draft.title} maxLength={60} onChange={(title) => set({ title })} />
+            <div className="md-row">
+              <TextField label="日付" type="date" value={draft.date} onChange={(date) => set({ date })} />
+              <TextField label="集合時刻" type="time" value={draft.meetTime} onChange={(meetTime) => set({ meetTime })} />
             </div>
-            <label className="field">
-              <span>集合場所</span>
-              <input className="input" maxLength={60} value={draft.meetPlace} onChange={(e) => set({ meetPlace: e.target.value })} placeholder="例: ○○駅 改札前" />
-            </label>
-            <label className="field">
-              <span>場所の地図の URL</span>
-              <input className="input" type="url" inputMode="url" maxLength={500} value={draft.mapUrl} onChange={(e) => set({ mapUrl: e.target.value })} placeholder="https://maps.app.goo.gl/..." />
-            </label>
-          </section>
+            <TextField label="集合場所" value={draft.meetPlace} maxLength={60} onChange={(meetPlace) => set({ meetPlace })} />
+            <TextField label="場所の地図の URL" type="url" inputMode="url" value={draft.mapUrl} maxLength={500} onChange={(mapUrl) => set({ mapUrl })} />
+          </Panel>
 
-          <section className="card">
-            <h2 className="card-title">テーマ</h2>
+          <Panel icon={<IconPalette />} title="テーマ">
             <div className="swatches" role="radiogroup" aria-label="色">
               {THEME_COLORS.map((c) => (
                 <button
@@ -196,25 +221,27 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, head
                   className={`swatch-btn${draft.theme.color === c ? ' active' : ''}`}
                   style={{ background: COLOR_SWATCH[c] }}
                   onClick={() => set({ theme: { ...draft.theme, color: c } })}
-                />
+                >
+                  {draft.theme.color === c && <IconCheck size={20} />}
+                </button>
               ))}
             </div>
-            <div className="chips" role="radiogroup" aria-label="背景">
+            <div className="md-chips" role="radiogroup" aria-label="背景">
               {THEME_BACKGROUNDS.map((b) => (
-                <button key={b} type="button" role="radio" aria-checked={draft.theme.background === b} className={`chip-button${draft.theme.background === b ? ' active' : ''}`} onClick={() => set({ theme: { ...draft.theme, background: b } })}>
+                <button key={b} type="button" role="radio" aria-checked={draft.theme.background === b} className={`md-chip${draft.theme.background === b ? ' selected' : ''}`} onClick={() => set({ theme: { ...draft.theme, background: b } })}>
+                  {draft.theme.background === b && <IconCheck size={16} />}
                   {BACKGROUND_LABELS[b]}
                 </button>
               ))}
             </div>
-          </section>
+          </Panel>
 
-          <section className="card">
-            <h2 className="card-title">ページ</h2>
+          <Panel icon={<IconText />} title="ページ">
             <BlocksEditor blocks={draft.blocks} onChange={(blocks) => set({ blocks })} getUpload={getUpload} onError={onError} />
-          </section>
+          </Panel>
 
-          <section className="card">
-            <h2 className="card-title"><IconLock /> 隠しページ</h2>
+          <Panel icon={<IconLock />} title="隠しページ" tone="secret">
+            {draft.hiddenPages.length === 0 && <p className="md-body-muted">合言葉を入れた人だけが見られるページです。サプライズや幹事用のメモに。</p>}
             {draft.hiddenPages.map((p, i) => (
               <HiddenPageEditor
                 key={p.id}
@@ -232,29 +259,35 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, head
                 onError={onError}
               />
             ))}
-            <button
-              type="button"
-              className="btn btn-small"
-              onClick={() => set({ hiddenPages: [...draft.hiddenPages, { id: newId(), name: `隠しページ ${draft.hiddenPages.length + 1}`, title: '', blocks: [], passphrase: '' }] })}
-            >
-              <IconPlus size={16} /> 隠しページを追加
-            </button>
+            <div className="md-actions-row">
+              <button
+                type="button"
+                className="md-btn md-tonal"
+                onClick={() => set({ hiddenPages: [...draft.hiddenPages, { id: newId(), name: `隠しページ ${draft.hiddenPages.length + 1}`, title: '', blocks: [], passphrase: '' }] })}
+              >
+                <IconPlus size={18} /> 隠しページを追加
+              </button>
+            </div>
             {draft.hiddenPages.length > 0 && (
-              <label className="field field-inline">
-                <span>入口: イベント名を続けてタップする回数</span>
-                <select className="input input-narrow" value={draft.entranceTaps} onChange={(e) => set({ entranceTaps: Number(e.target.value) })}>
+              <div className="md-list-item">
+                <span className="md-list-text">
+                  <span>入口</span>
+                  <span className="md-body-muted">イベント名を続けてタップする回数</span>
+                </span>
+                <select className="md-select" value={draft.entranceTaps} onChange={(e) => set({ entranceTaps: Number(e.target.value) })} aria-label="タップする回数">
                   {[3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
                     <option key={n} value={n}>{n} 回</option>
                   ))}
                 </select>
-              </label>
+              </div>
             )}
-          </section>
+          </Panel>
         </div>
 
         <aside className="builder-preview" aria-label="プレビュー">
           <div className="preview-bar">
-            <select className="input" value={previewPage} onChange={(e) => setPreviewPage(e.target.value)} aria-label="プレビューするページ">
+            <IconEye />
+            <select className="md-select" value={previewPage} onChange={(e) => setPreviewPage(e.target.value)} aria-label="プレビューするページ">
               <option value="">ふつうのページ</option>
               {draft.hiddenPages.map((p) => (
                 <option key={p.id} value={p.id}>隠しページを開いたとき: {p.name}</option>
@@ -267,6 +300,18 @@ export function Editor({ event, save, getUpload, onClose, onError, onSaved, head
         </aside>
       </div>
     </form>
+  );
+}
+
+function Panel({ icon, title, tone, children }: { icon: ReactNode; title: string; tone?: 'secret'; children: ReactNode }) {
+  return (
+    <section className={`md-panel${tone ? ` md-panel-${tone}` : ''}`}>
+      <h2 className="md-panel-title">
+        <span className="md-panel-icon">{icon}</span>
+        {title}
+      </h2>
+      {children}
+    </section>
   );
 }
 
@@ -283,31 +328,25 @@ function HiddenPageEditor(props: {
   const changing = page.passphrase !== undefined;
   return (
     <div className="hidden-page">
-      <div className="block-edit-head">
-        <span className="chip">隠しページ</span>
-        <span className="grow" />
-        <button type="button" className="btn btn-small" onClick={props.onPreview}>プレビュー</button>
-        <button type="button" className="btn btn-small btn-danger-text" onClick={props.onRemove}>削除</button>
+      <div className="hidden-page-head">
+        <span className="md-avatar md-avatar-secret"><IconLock size={18} /></span>
+        <span className="hidden-page-name">{page.name || '隠しページ'}</span>
+        <IconButton label="プレビュー" onClick={props.onPreview}><IconEye /></IconButton>
+        <IconButton label="この隠しページを削除" tone="danger" onClick={props.onRemove}><IconTrash /></IconButton>
       </div>
-      <div className="field-row">
-        <label className="field">
-          <span>管理用の名前 (見る人には出ない)</span>
-          <input className="input" maxLength={30} value={page.name} onChange={(e) => onChange({ ...page, name: e.target.value })} placeholder="例: 主役以外" />
-        </label>
-        <label className="field">
-          <span>ページの見出し</span>
-          <input className="input" maxLength={60} value={page.title} onChange={(e) => onChange({ ...page, title: e.target.value })} placeholder="例: ○○さんには内緒!" />
-        </label>
+      <div className="md-row">
+        <TextField label="管理用の名前 (見る人には出ない)" value={page.name} maxLength={30} onChange={(name) => onChange({ ...page, name })} />
+        <TextField label="ページの見出し" value={page.title} maxLength={60} onChange={(title) => onChange({ ...page, title })} />
       </div>
       {changing || !hasPassphrase ? (
-        <label className="field">
-          <span>合言葉 (4 文字以上)</span>
-          <input className="input" value={page.passphrase ?? ''} onChange={(e) => onChange({ ...page, passphrase: e.target.value })} autoComplete="off" />
-        </label>
+        <TextField label="合言葉 (4 文字以上)" value={page.passphrase ?? ''} autoComplete="off" onChange={(passphrase) => onChange({ ...page, passphrase })} />
       ) : (
-        <div className="editor-pass">
-          <span>合言葉: 設定済み</span>
-          <button type="button" className="btn btn-small" onClick={() => onChange({ ...page, passphrase: '' })}>変える</button>
+        <div className="md-list-item md-list-tonal">
+          <span className="md-list-text">
+            <span>合言葉</span>
+            <span className="md-body-muted">設定済み</span>
+          </span>
+          <button type="button" className="md-btn md-text" onClick={() => onChange({ ...page, passphrase: '' })}>変える</button>
         </div>
       )}
       <BlocksEditor blocks={page.blocks} onChange={(blocks) => onChange({ ...page, blocks })} getUpload={props.getUpload} onError={props.onError} />
@@ -315,10 +354,11 @@ function HiddenPageEditor(props: {
   );
 }
 
-/** 部品の一覧。追加・並べ替え・削除 */
+/** 部品の一覧。押すと開いて直せる。追加・並べ替え・削除 */
 function BlocksEditor(props: { blocks: Block[]; onChange: (b: Block[]) => void; getUpload?: () => Promise<ImageUpload>; onError: (e: unknown) => void }) {
   const { blocks, onChange } = props;
   const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
   const update = (i: number, b: Block) => onChange(blocks.map((x, j) => (j === i ? b : x)));
   const move = (i: number, d: -1 | 1) => {
     const next = [...blocks];
@@ -328,41 +368,68 @@ function BlocksEditor(props: { blocks: Block[]; onChange: (b: Block[]) => void; 
   };
   return (
     <div className="blocks-editor">
+      {blocks.length === 0 && <p className="md-body-muted">「部品を追加」から、文章やチーム分けを並べていきます。</p>}
       <ol className="blocks">
-        {blocks.map((b, i) => (
-          <li key={b.id} className="block-edit">
-            <div className="block-edit-head">
-              <span className="chip">{BLOCK_LABELS[b.type]}</span>
-              <span className="grow" />
-              <button type="button" className="btn btn-small" aria-label="上へ" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-              <button type="button" className="btn btn-small" aria-label="下へ" disabled={i === blocks.length - 1} onClick={() => move(i, 1)}>↓</button>
-              <button type="button" className="btn btn-small btn-danger-text" onClick={() => onChange(blocks.filter((_, j) => j !== i))}>削除</button>
-            </div>
-            <BlockFields block={b} onChange={(nb) => update(i, nb)} getUpload={props.getUpload} onError={props.onError} />
-          </li>
-        ))}
+        {blocks.map((b, i) => {
+          const open = openId === b.id;
+          const info = BLOCK_INFO[b.type];
+          return (
+            <li key={b.id} className={`block-item${open ? ' is-open' : ''}`}>
+              <div className="block-row">
+                <button type="button" className="block-toggle" aria-expanded={open} onClick={() => setOpenId(open ? null : b.id)} disabled={b.type === 'divider'}>
+                  <span className="md-avatar">{info.icon(18)}</span>
+                  <span className="md-list-text">
+                    <span className="block-type">{info.label}</span>
+                    {summary(b) && <span className="md-body-muted block-summary">{summary(b)}</span>}
+                  </span>
+                </button>
+                <IconButton label="上へ" disabled={i === 0} onClick={() => move(i, -1)}><IconUp /></IconButton>
+                <IconButton label="下へ" disabled={i === blocks.length - 1} onClick={() => move(i, 1)}><IconDown /></IconButton>
+                <IconButton label="この部品を削除" tone="danger" onClick={() => onChange(blocks.filter((_, j) => j !== i))}><IconTrash /></IconButton>
+              </div>
+              {open && (
+                <div className="block-fields">
+                  <BlockFields block={b} onChange={(nb) => update(i, nb)} getUpload={props.getUpload} onError={props.onError} />
+                  <div className="md-actions-row">
+                    <button type="button" className="md-btn md-text" onClick={() => setOpenId(null)}>閉じる</button>
+                  </div>
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ol>
-      {adding ? (
-        <div className="palette" role="group" aria-label="追加する部品">
-          {(Object.keys(BLOCK_LABELS) as BlockType[]).map((t) => (
-            <button
-              key={t}
-              type="button"
-              className="btn btn-small"
-              onClick={() => {
-                onChange([...blocks, newBlock(t)]);
-                setAdding(false);
-              }}
-            >
-              {BLOCK_LABELS[t]}
-            </button>
-          ))}
-          <button type="button" className="btn btn-small btn-ghost" onClick={() => setAdding(false)}>やめる</button>
-        </div>
-      ) : (
-        <button type="button" className="btn btn-small" onClick={() => setAdding(true)}>
-          <IconPlus size={16} /> 部品を追加
+      <div className="md-actions-row md-actions-start">
+        <button type="button" className="md-btn md-tonal" onClick={() => setAdding(true)}>
+          <IconPlus size={18} /> 部品を追加
         </button>
+      </div>
+      {adding && (
+        <Dialog
+          title="部品を追加"
+          onClose={() => setAdding(false)}
+          actions={<button type="button" className="md-btn md-text" onClick={() => setAdding(false)}>やめる</button>}
+        >
+          <div className="block-palette">
+            {(Object.keys(BLOCK_INFO) as BlockType[]).map((t) => (
+              <button
+                key={t}
+                type="button"
+                className="palette-tile"
+                onClick={() => {
+                  const nb = newBlock(t);
+                  onChange([...blocks, nb]);
+                  if (t !== 'divider') setOpenId(nb.id);
+                  setAdding(false);
+                }}
+              >
+                <span className="palette-icon">{BLOCK_INFO[t].icon(24)}</span>
+                <span className="palette-label">{BLOCK_INFO[t].label}</span>
+                {BLOCK_INFO[t].hint && <span className="palette-hint">{BLOCK_INFO[t].hint}</span>}
+              </button>
+            ))}
+          </div>
+        </Dialog>
       )}
     </div>
   );
@@ -373,74 +440,44 @@ function BlockFields(props: { block: Block; onChange: (b: Block) => void; getUpl
   switch (b.type) {
     case 'heading':
       return (
-        <div className="field-row field-row-wide">
-          <label className="field">
-            <span>文字</span>
-            <input className="input" maxLength={80} value={b.text} onChange={(e) => onChange({ ...b, text: e.target.value })} />
-          </label>
-          <div className="segmented small-seg" role="radiogroup" aria-label="大きさ">
-            <button type="button" role="radio" aria-checked={b.size === 'l'} className={b.size === 'l' ? 'active' : ''} onClick={() => onChange({ ...b, size: 'l' })}>大</button>
-            <button type="button" role="radio" aria-checked={b.size === 'm'} className={b.size === 'm' ? 'active' : ''} onClick={() => onChange({ ...b, size: 'm' })}>中</button>
-          </div>
-        </div>
+        <>
+          <TextField label="文字" value={b.text} maxLength={80} onChange={(text) => onChange({ ...b, text })} />
+          <Segmented label="大きさ" value={b.size} onChange={(size) => onChange({ ...b, size })} options={[{ value: 'l', label: '大' }, { value: 'm', label: '中' }]} />
+        </>
       );
     case 'section':
       return (
         <>
-          <label className="field">
-            <span>見出し</span>
-            <input className="input" maxLength={60} value={b.title} onChange={(e) => onChange({ ...b, title: e.target.value })} placeholder="例: ゲーム1" />
-          </label>
-          <label className="field">
-            <span>文章</span>
-            <textarea className="input" rows={5} maxLength={3000} value={b.body} onChange={(e) => onChange({ ...b, body: e.target.value })} />
-          </label>
+          <TextField label="見出し" value={b.title} maxLength={60} onChange={(title) => onChange({ ...b, title })} />
+          <TextField label="文章" multiline rows={5} value={b.body} maxLength={3000} onChange={(body) => onChange({ ...b, body })} />
         </>
       );
     case 'teams':
       return (
         <>
-          <label className="field">
-            <span>見出し</span>
-            <input className="input" maxLength={60} value={b.title} onChange={(e) => onChange({ ...b, title: e.target.value })} />
-          </label>
+          <TextField label="見出し" value={b.title} maxLength={60} onChange={(title) => onChange({ ...b, title })} />
           <TeamsEditor teams={b.teams} onChange={(teams) => onChange({ ...b, teams })} />
         </>
       );
     case 'timeline':
       return (
         <>
-          <label className="field">
-            <span>見出し</span>
-            <input className="input" maxLength={60} value={b.title} onChange={(e) => onChange({ ...b, title: e.target.value })} />
-          </label>
+          <TextField label="見出し" value={b.title} maxLength={60} onChange={(title) => onChange({ ...b, title })} />
           <TimelineEditor items={b.items} onChange={(items) => onChange({ ...b, items })} />
         </>
       );
     case 'checklist':
       return (
         <>
-          <label className="field">
-            <span>見出し</span>
-            <input className="input" maxLength={60} value={b.title} onChange={(e) => onChange({ ...b, title: e.target.value })} />
-          </label>
-          <label className="field">
-            <span>項目 (1 行に 1 つ)</span>
-            <textarea className="input" rows={Math.max(3, b.items.length + 1)} value={b.items.join('\n')} onChange={(e) => onChange({ ...b, items: e.target.value.split('\n') })} />
-          </label>
+          <TextField label="見出し" value={b.title} maxLength={60} onChange={(title) => onChange({ ...b, title })} />
+          <TextField label="項目 (1 行に 1 つ)" multiline rows={Math.max(3, b.items.length + 1)} value={b.items.join('\n')} onChange={(v) => onChange({ ...b, items: v.split('\n') })} />
         </>
       );
     case 'button':
       return (
-        <div className="field-row">
-          <label className="field">
-            <span>ボタンの文字</span>
-            <input className="input" maxLength={40} value={b.label} onChange={(e) => onChange({ ...b, label: e.target.value })} placeholder="例: 写真アルバム" />
-          </label>
-          <label className="field">
-            <span>リンク先 (https://)</span>
-            <input className="input" type="url" inputMode="url" maxLength={500} value={b.url} onChange={(e) => onChange({ ...b, url: e.target.value })} />
-          </label>
+        <div className="md-row">
+          <TextField label="ボタンの文字" value={b.label} maxLength={40} onChange={(label) => onChange({ ...b, label })} />
+          <TextField label="リンク先 (https://)" type="url" inputMode="url" value={b.url} maxLength={500} onChange={(url) => onChange({ ...b, url })} />
         </div>
       );
     case 'divider':
@@ -453,7 +490,7 @@ function BlockFields(props: { block: Block; onChange: (b: Block) => void; getUpl
 function ImageFields(props: { block: Extract<Block, { type: 'image' }>; onChange: (b: Block) => void; getUpload?: () => Promise<ImageUpload>; onError: (e: unknown) => void }) {
   const { block: b, onChange, getUpload } = props;
   const [busy, setBusy] = useState(false);
-  if (!getUpload) return <p className="muted small">画像は、一度保存してから追加できます</p>;
+  if (!getUpload) return <p className="md-body-muted">画像は、一度保存してから追加できます</p>;
   const pick = async (file?: File) => {
     if (!file) return;
     setBusy(true);
@@ -466,23 +503,19 @@ function ImageFields(props: { block: Extract<Block, { type: 'image' }>; onChange
     }
   };
   return (
-    <div className="image-edit">
-      {b.src && <img className="image-thumb" src={b.src} alt="" />}
-      <label className="btn btn-small file-btn">
-        {busy ? 'アップロード中…' : b.src ? '画像を変える' : '画像を選ぶ'}
-        <input type="file" accept="image/*" disabled={busy} onChange={(e) => void pick(e.target.files?.[0])} />
-      </label>
-      <div className="field-row">
-        <label className="field">
-          <span>説明 (読み上げ用)</span>
-          <input className="input" maxLength={100} value={b.alt} onChange={(e) => onChange({ ...b, alt: e.target.value })} />
-        </label>
-        <label className="field">
-          <span>キャプション</span>
-          <input className="input" maxLength={100} value={b.caption} onChange={(e) => onChange({ ...b, caption: e.target.value })} />
+    <>
+      <div className="image-edit">
+        {b.src ? <img className="image-thumb" src={b.src} alt="" /> : <span className="image-empty"><IconImage size={32} /></span>}
+        <label className="md-btn md-outlined file-btn">
+          {busy ? 'アップロード中…' : b.src ? '画像を変える' : '画像を選ぶ'}
+          <input type="file" accept="image/*" disabled={busy} onChange={(e) => void pick(e.target.files?.[0])} />
         </label>
       </div>
-    </div>
+      <div className="md-row">
+        <TextField label="説明 (読み上げ用)" value={b.alt} maxLength={100} onChange={(alt) => onChange({ ...b, alt })} />
+        <TextField label="キャプション" value={b.caption} maxLength={100} onChange={(caption) => onChange({ ...b, caption })} />
+      </div>
+    </>
   );
 }
 
@@ -492,14 +525,16 @@ function TimelineEditor({ items, onChange }: { items: TimelineItem[]; onChange: 
     <div className="timeline-edit">
       {items.map((it, i) => (
         <div key={i} className="timeline-row">
-          <input className="input input-time" type="time" aria-label="時刻" value={it.time} onChange={(e) => update(i, { ...it, time: e.target.value })} />
-          <input className="input" aria-label="予定" maxLength={100} value={it.text} onChange={(e) => update(i, { ...it, text: e.target.value })} />
-          <button type="button" className="btn btn-small btn-danger-text" aria-label="この行を削除" onClick={() => onChange(items.filter((_, j) => j !== i))}>✕</button>
+          <div className="timeline-time"><TextField label="時刻" type="time" value={it.time} onChange={(time) => update(i, { ...it, time })} /></div>
+          <TextField label="予定" value={it.text} maxLength={100} onChange={(text) => update(i, { ...it, text })} />
+          <IconButton label="この行を削除" tone="danger" onClick={() => onChange(items.filter((_, j) => j !== i))}><IconClose /></IconButton>
         </div>
       ))}
-      <button type="button" className="btn btn-small" onClick={() => onChange([...items, { time: '', text: '' }])}>
-        <IconPlus size={16} /> 行を追加
-      </button>
+      <div className="md-actions-row md-actions-start">
+        <button type="button" className="md-btn md-text" onClick={() => onChange([...items, { time: '', text: '' }])}>
+          <IconPlus size={18} /> 行を追加
+        </button>
+      </div>
     </div>
   );
 }
@@ -513,21 +548,14 @@ function TeamsEditor({ teams, onChange }: { teams: Team[]; onChange: (t: Team[])
       {teams.map((t, i) => (
         <div key={i} className="team-edit">
           <div className="team-edit-head">
-            <input className="input" aria-label="チーム名" maxLength={30} value={t.name} onChange={(e) => update(i, { ...t, name: e.target.value })} />
-            <button type="button" className="btn btn-small btn-danger-text" aria-label={`${t.name} を削除`} onClick={() => onChange(teams.filter((_, j) => j !== i))}>✕</button>
+            <TextField label="チーム名" value={t.name} maxLength={30} onChange={(name) => update(i, { ...t, name })} />
+            <IconButton label={`${t.name} を削除`} tone="danger" onClick={() => onChange(teams.filter((_, j) => j !== i))}><IconClose /></IconButton>
           </div>
-          <textarea
-            className="input"
-            rows={Math.max(3, t.members.length + 1)}
-            aria-label={`${t.name} のメンバー (1 行に 1 人)`}
-            placeholder="1 行に 1 人"
-            value={t.members.join('\n')}
-            onChange={(e) => update(i, { ...t, members: e.target.value.split('\n') })}
-          />
+          <TextField label="メンバー (1 行に 1 人)" multiline rows={Math.max(3, t.members.length + 1)} value={t.members.join('\n')} onChange={(v) => update(i, { ...t, members: v.split('\n') })} />
         </div>
       ))}
-      <button type="button" className="btn btn-small" onClick={() => onChange([...teams, { name: nextName, members: [] }])}>
-        <IconPlus size={16} /> チームを追加
+      <button type="button" className="md-btn md-text team-add" onClick={() => onChange([...teams, { name: nextName, members: [] }])}>
+        <IconPlus size={18} /> チームを追加
       </button>
     </div>
   );

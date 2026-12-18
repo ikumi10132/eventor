@@ -41,7 +41,7 @@ export function EventView({ event, hidden, onTitleTap, storageKey }: Props) {
             )}
           </ul>
           {event.mapUrl && (
-            <a className="btn btn-primary ev-map" href={event.mapUrl} target="_blank" rel="noopener noreferrer">
+            <a className="md-btn ev-map" href={event.mapUrl} target="_blank" rel="noopener noreferrer">
               <IconPin /> 場所を地図で開く
             </a>
           )}
@@ -80,7 +80,7 @@ export function BlockView({ block, storageKey }: { block: Block; storageKey?: st
       return <hr className="ev-divider" />;
     case 'button':
       return (
-        <a className="btn btn-primary btn-block ev-button" href={block.url} target="_blank" rel="noopener noreferrer">
+        <a className="md-btn ev-button" href={block.url} target="_blank" rel="noopener noreferrer">
           {block.label}
         </a>
       );
@@ -93,15 +93,15 @@ export function BlockView({ block, storageKey }: { block: Block; storageKey?: st
       );
     case 'section':
       return (
-        <section className="card ev-block">
-          {block.title && <h2 className="card-title">{block.title}</h2>}
+        <section className="ev-block">
+          {block.title && <h2 className="ev-block-title">{block.title}</h2>}
           {block.body && <p className="ev-body">{block.body}</p>}
         </section>
       );
     case 'teams':
       return (
-        <section className="card ev-block">
-          {block.title && <h2 className="card-title">{block.title}</h2>}
+        <section className="ev-block">
+          {block.title && <h2 className="ev-block-title">{block.title}</h2>}
           <div className="ev-teams">
             {block.teams.map((t, i) => (
               <div key={i} className="ev-team">
@@ -118,8 +118,8 @@ export function BlockView({ block, storageKey }: { block: Block; storageKey?: st
       );
     case 'timeline':
       return (
-        <section className="card ev-block">
-          {block.title && <h2 className="card-title">{block.title}</h2>}
+        <section className="ev-block">
+          {block.title && <h2 className="ev-block-title">{block.title}</h2>}
           <ol className="ev-timeline">
             {block.items.map((it, i) => (
               <li key={i}>
@@ -157,8 +157,8 @@ function Checklist({ title, items, storageKey }: { title: string; items: string[
     }
   };
   return (
-    <section className="card ev-block">
-      {title && <h2 className="card-title">{title}</h2>}
+    <section className="ev-block">
+      {title && <h2 className="ev-block-title">{title}</h2>}
       <ul className="ev-checklist">
         {items.map((it, i) => (
           <li key={i}>

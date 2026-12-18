@@ -56,11 +56,11 @@ export function EventPage({ eventKey }: { eventKey: string }) {
   if (error) {
     return (
       <div className="center">
-        <p className="error-text">{error}</p>
+        <p className="md-error-text">{error}</p>
       </div>
     );
   }
-  if (!ev) return <div className="center muted">読み込み中…</div>;
+  if (!ev) return <div className="center md-body-muted">読み込み中…</div>;
 
   return (
     <>
@@ -99,14 +99,14 @@ function Unlock({ eventKey, onClose, onOpen }: { eventKey: string; onClose: () =
     }
   };
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <form className="sheet ev-unlock" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
-        <h2 className="card-title">合言葉</h2>
-        <input className="input" autoFocus value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="off" aria-label="合言葉" />
-        {error && <p className="error-text">{error}</p>}
-        <div className="ev-unlock-actions">
-          <button type="button" className="btn" onClick={onClose}>閉じる</button>
-          <button className="btn btn-primary" disabled={busy || !pass.trim()}>開く</button>
+    <div className="md-scrim" onClick={onClose}>
+      <form className="md-dialog ev-unlock" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <h2 className="md-dialog-title">合言葉</h2>
+        <input className="md-input md-input-plain" autoFocus value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="off" aria-label="合言葉" />
+        {error && <p className="md-error-text">{error}</p>}
+        <div className="md-dialog-actions">
+          <button type="button" className="md-btn md-text" onClick={onClose}>閉じる</button>
+          <button className="md-btn md-text" disabled={busy || !pass.trim()}>開く</button>
         </div>
       </form>
     </div>
