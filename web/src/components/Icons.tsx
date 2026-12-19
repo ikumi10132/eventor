@@ -65,6 +65,8 @@ export const IconTimeline = ({ size = 20 }: P) =>
 export const IconChecklist = ({ size = 20 }: P) => svg(size, <path d="M3 6l2 2 3-3M3 13l2 2 3-3M11 7h10M11 14h10M11 20h6" />);
 export const IconButtonBlock = ({ size = 20 }: P) =>
   svg(size, <><rect x="3" y="8" width="18" height="8" rx="4" /><path d="M9 12h6" /></>);
+export const IconTicket = ({ size = 20 }: P) =>
+  svg(size, <><path d="M3 8a2 2 0 0 0 2-2h14a2 2 0 0 0 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 0-2 2H5a2 2 0 0 0-2-2v-2a2 2 0 0 0 0-4z" /><path d="M14 6v12" strokeDasharray="2 2" /></>);
 export const IconDivider = ({ size = 20 }: P) => svg(size, <path d="M3 12h18M7 7h10M7 17h10" />);
 export const IconImage = ({ size = 20 }: P) =>
   svg(size, <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="M21 16l-5-5-9 9" /></>);

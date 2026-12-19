@@ -19,6 +19,7 @@ import { EventView } from './EventView';
 import {
   IconBack,
   IconButtonBlock,
+  IconTicket,
   IconCalendar,
   IconCheck,
   IconChecklist,
@@ -49,6 +50,7 @@ const BLOCK_INFO: Record<BlockType, { label: string; icon: (size?: number) => Re
   timeline: { label: 'タイムテーブル', icon: (s) => <IconTimeline size={s} />, hint: '時刻ごとの予定' },
   checklist: { label: 'チェックリスト', icon: (s) => <IconChecklist size={s} />, hint: '持ち物など' },
   button: { label: 'ボタン', icon: (s) => <IconButtonBlock size={s} />, hint: 'リンクを開く' },
+  ticket: { label: 'チケット予約', icon: (s) => <IconTicket size={s} />, hint: 'W-ticket の予約ページへ' },
   divider: { label: '区切り線', icon: (s) => <IconDivider size={s} />, hint: '' },
   image: { label: '画像', icon: (s) => <IconImage size={s} />, hint: '写真やイラスト' },
 };
@@ -68,6 +70,8 @@ function newBlock(type: BlockType): Block {
       return { type, id, title: '持ち物', items: [] };
     case 'button':
       return { type, id, label: '', url: '' };
+    case 'ticket':
+      return { type, id, title: 'チケットの予約', note: '', label: 'チケットを予約する', url: '' };
     case 'divider':
       return { type, id };
     case 'image':
@@ -90,6 +94,8 @@ function summary(b: Block): string {
       return `${b.title || 'チェックリスト'} · ${b.items.filter(Boolean).length} 件`;
     case 'button':
       return b.label || '(文字なし)';
+    case 'ticket':
+      return b.url ? b.title || b.label : '(予約ページの URL が未入力)';
     case 'divider':
       return '';
     case 'image':
@@ -605,6 +611,17 @@ function BlockFields(props: { block: Block; onChange: (b: Block) => void; getUpl
           <TextField label="ボタンの文字" value={b.label} maxLength={40} onChange={(label) => onChange({ ...b, label })} />
           <TextField label="リンク先 (https://)" type="url" inputMode="url" value={b.url} maxLength={500} onChange={(url) => onChange({ ...b, url })} />
         </div>
+      );
+    case 'ticket':
+      return (
+        <>
+          <TextField label="予約ページの URL (W-ticket の「予約」タブの「URL をコピー」で貼る)" type="url" inputMode="url" value={b.url} maxLength={500} onChange={(url) => onChange({ ...b, url })} />
+          <div className="md-row">
+            <TextField label="見出し" value={b.title} maxLength={60} onChange={(title) => onChange({ ...b, title })} />
+            <TextField label="ボタンの文字" value={b.label} maxLength={40} onChange={(label) => onChange({ ...b, label })} />
+          </div>
+          <TextField label="ひとこと (任意。料金・注意など)" multiline rows={2} value={b.note} maxLength={300} onChange={(note) => onChange({ ...b, note })} />
+        </>
       );
     case 'divider':
       return null;

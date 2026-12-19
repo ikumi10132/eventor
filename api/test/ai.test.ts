@@ -47,3 +47,11 @@ test('使えないモデル ID (400/404) なら次を試し、うまくいった
   );
   await assert.rejects(_test.call('anthropic.claude-sonnet-5-5', input, true, async () => { throw httpError(404); }), /status 404/);
 });
+
+test('チケット予約の部品: https の URL だけ、文字は既定で埋める', async () => {
+  const { validateBlocks } = await import('../src/logic.js');
+  const [b] = validateBlocks([{ type: 'ticket', id: 'tk1', url: 'https://w-ticket.example/reserve.html?event=x', title: '', note: '', label: '' }]);
+  assert.deepEqual(b, { type: 'ticket', id: 'tk1', title: '', note: '', label: 'チケットを予約する', url: 'https://w-ticket.example/reserve.html?event=x' });
+  assert.throws(() => validateBlocks([{ type: 'ticket', url: '' }]), /URL を入れて/);
+  assert.throws(() => validateBlocks([{ type: 'ticket', url: 'javascript:alert(1)' }]));
+});

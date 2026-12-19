@@ -83,7 +83,7 @@ Constraints for each level:
 - 作る・直す (管理画面 `/`): W-SSO でログインした admin か app-eventor グループの人。web/src/wsso-client.ts と wakalabo-log.ts は wakalabo-apps からのコピー
 - 編集用リンク (`/edit/<editKey>`): W-SSO なしで直せる。編集パスコード (scrypt のハッシュだけ保存) が必要で、決めるまでは使えない。パスコードの変更・リンクの作り直し・削除は W-SSO の人だけ。保存は updatedAt で同時編集を防ぐ (409)
 - 見る (`/e/<key>`): ログイン不要。key は推測できない乱数。検索エンジンには出さない (noindex)。リンクは作り直せる
-- ページは部品 (Block: heading / section / teams / timeline / checklist / button / divider / image) を並べる。テーマは色 8 × 背景 4 (web/src/styles.css の .theme-* と .bg-*)
+- ページは部品 (Block: heading / section / teams / timeline / checklist / button / ticket / divider / image) を並べる。ticket は W-ticket の予約ページ (reserve.html) への目立つ入口 (URL は手で貼る。AI には作らせない)。テーマは色 8 × 背景 4 (web/src/styles.css の .theme-* と .bg-*)
 - 隠しページ (hiddenPages): それぞれ合言葉 (scrypt のハッシュだけ保存)。`POST /api/p/{key}/unlock` で合った合言葉のページだけ返す。ふつうのページの応答には、隠しページがあることも含めて一切入れない。
   入口はイベント名を entranceTaps 回 (3〜10) 続けてタップ (画面に入力欄は出さない)。間違いは 15 分に 5 回まで (送り元ごと)。
   **画面のコード (JS) は誰でも読めるので、実在の人の名前やイベントの中身を例 (placeholder など) に書かない**

@@ -92,6 +92,11 @@ export function validateBlocks(v: unknown, eventId?: string): Block[] {
         if (!url) throw new InputError('ボタンのリンク先を入れてください');
         return { type: 'button', id, label: text(o.label, 40) || '開く', url };
       }
+      case 'ticket': {
+        const url = safeUrl(o.url, 'チケットの予約');
+        if (!url) throw new InputError('チケットの予約ページの URL を入れてください (W-ticket の「予約」タブの「URL をコピー」)');
+        return { type: 'ticket', id, title: text(o.title, 60), note: longText(o.note, 300), label: text(o.label, 40) || 'チケットを予約する', url };
+      }
       case 'divider':
         return { type: 'divider', id };
       case 'image': {

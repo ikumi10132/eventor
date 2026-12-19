@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Block, HiddenPageView, PublicEvent } from '../../../api/src/types';
 import { themeClass } from '../themes';
 import { dateLabel } from '../util';
-import { IconCalendar, IconClock, IconLock, IconPin } from './Icons';
+import { IconCalendar, IconClock, IconLock, IconPin, IconTicket } from './Icons';
 
 interface Props {
   event: PublicEvent;
@@ -83,6 +83,19 @@ export function BlockView({ block, storageKey }: { block: Block; storageKey?: st
         <a className="md-btn ev-button" href={block.url} target="_blank" rel="noopener noreferrer">
           {block.label}
         </a>
+      );
+    case 'ticket':
+      return (
+        <section className="ev-block ev-ticket">
+          <div className="ev-ticket-icon" aria-hidden="true">
+            <IconTicket size={28} />
+          </div>
+          {block.title && <h2 className="ev-block-title">{block.title}</h2>}
+          {block.note && <p className="ev-body">{block.note}</p>}
+          <a className="md-btn ev-button" href={block.url} target="_blank" rel="noopener noreferrer">
+            {block.label}
+          </a>
+        </section>
       );
     case 'image':
       return (

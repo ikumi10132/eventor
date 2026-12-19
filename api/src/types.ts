@@ -25,6 +25,8 @@ export type Block =
   | { type: 'checklist'; id: string; title: string; items: string[] }
   /** リンクのボタン */
   | { type: 'button'; id: string; label: string; url: string }
+  /** チケットの予約 (W-ticket の予約ページへの目立つ入口) */
+  | { type: 'ticket'; id: string; title: string; note: string; label: string; url: string }
   /** 区切り線 */
   | { type: 'divider'; id: string }
   /** 画像。src はこのアプリにアップロードしたもの (/img/<イベント>/<乱数>.jpg) だけ */
