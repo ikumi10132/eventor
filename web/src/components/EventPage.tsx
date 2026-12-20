@@ -15,11 +15,25 @@ export function EventPage({ eventKey }: { eventKey: string }) {
   const [ev, setEv] = useState<PublicEvent | null>(null);
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState<HiddenPageView[]>([]);
+  /** 隠しページを開けた合言葉 (閉じるときに、この端末から忘れるため) */
+  const passOf = useRef(new Map<string, string>());
   const [asking, setAsking] = useState(false);
   const taps = useRef({ count: 0, last: 0 });
 
-  const addPages = (pages: HiddenPageView[]) =>
+  const addPages = (pages: HiddenPageView[], pass: string) => {
+    for (const p of pages) passOf.current.set(p.id, pass);
     setHidden((cur) => [...cur, ...pages.filter((p) => !cur.some((c) => c.id === p.id))]);
+  };
+
+  /** 閉じる: 同じ合言葉で開いたページをまとめて閉じ、この端末の控えからも消す (次は合言葉がいる) */
+  const closeHidden = (id: string) => {
+    if (!confirm('この隠しページを閉じますか？\nもう一度見るときは、合言葉の入力が必要です。')) return;
+    const pass = passOf.current.get(id);
+    const ids = new Set([...passOf.current].filter(([, v]) => pass !== undefined && v === pass).map(([k]) => k));
+    ids.add(id);
+    setHidden((cur) => cur.filter((p) => !ids.has(p.id)));
+    if (pass !== undefined) savePassphrases(eventKey, savedPassphrases(eventKey).filter((p) => p !== pass));
+  };
 
   useEffect(() => {
     publicApi.event(eventKey).then(
@@ -33,7 +47,7 @@ export function EventPage({ eventKey }: { eventKey: string }) {
     const saved = savedPassphrases(eventKey);
     for (const pass of saved) {
       publicApi.unlock(eventKey, pass).then(
-        (r) => addPages(r.pages),
+        (r) => addPages(r.pages, pass),
         (e: unknown) => {
           if (e instanceof ApiError && e.status === 403) savePassphrases(eventKey, savedPassphrases(eventKey).filter((p) => p !== pass));
         },
@@ -64,13 +78,13 @@ export function EventPage({ eventKey }: { eventKey: string }) {
 
   return (
     <>
-      <EventView event={ev} hidden={hidden} onTitleTap={onTitleTap} storageKey={eventKey} />
+      <EventView event={ev} hidden={hidden} onTitleTap={onTitleTap} storageKey={eventKey} onCloseHidden={closeHidden} />
       {asking && (
         <Unlock
           eventKey={eventKey}
           onClose={() => setAsking(false)}
           onOpen={(pages, pass) => {
-            addPages(pages);
+            addPages(pages, pass);
             savePassphrases(eventKey, [...new Set([...savedPassphrases(eventKey), pass])]);
             setAsking(false);
             window.scrollTo({ top: 0 });

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Block, HiddenPageView, PublicEvent } from '../../../api/src/types';
 import { themeClass } from '../themes';
 import { dateLabel } from '../util';
-import { IconCalendar, IconClock, IconLock, IconPin, IconTicket } from './Icons';
+import { IconCalendar, IconClock, IconClose, IconLock, IconPin, IconTicket } from './Icons';
 
 interface Props {
   event: PublicEvent;
@@ -12,10 +12,12 @@ interface Props {
   onTitleTap?: () => void;
   /** チェックリストのチェックを、この端末に残すための鍵 (プレビューでは残さない) */
   storageKey?: string;
+  /** 隠しページの右上の「閉じる」(見る画面だけ。プレビューでは出さない) */
+  onCloseHidden?: (id: string) => void;
 }
 
 /** イベントのページの見た目。見る画面と、編集画面のプレビューで同じものを使う */
-export function EventView({ event, hidden, onTitleTap, storageKey }: Props) {
+export function EventView({ event, hidden, onTitleTap, storageKey, onCloseHidden }: Props) {
   return (
     <div className={`ev-shell ${themeClass(event.theme)}`}>
       <div className="ev-page">
@@ -49,9 +51,16 @@ export function EventView({ event, hidden, onTitleTap, storageKey }: Props) {
 
         {hidden.map((p) => (
           <section key={p.id} className="ev-secret" aria-label={p.title || '隠しページ'}>
-            <p className="ev-secret-head">
-              <IconLock /> {p.title || '内緒'}
-            </p>
+            <div className="ev-secret-top">
+              <p className="ev-secret-head">
+                <IconLock /> {p.title || '内緒'}
+              </p>
+              {onCloseHidden && (
+                <button type="button" className="ev-secret-close" onClick={() => onCloseHidden(p.id)} aria-label="隠しページを閉じる" title="閉じる">
+                  <IconClose />
+                </button>
+              )}
+            </div>
             <Blocks blocks={p.blocks} storageKey={storageKey && `${storageKey}.${p.id}`} />
           </section>
         ))}

@@ -343,6 +343,10 @@ textarea.md-input:focus { padding-top: 17px; }
 .ev-checklist input:checked + span { color: var(--on-surface-variant); text-decoration: line-through; }
 .ev-secret { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--radius-xl); background: var(--secret-soft); }
 .ev-secret-head { display: flex; align-items: center; gap: 10px; font-weight: 500; color: var(--secret); font-size: 18px; padding: 4px 4px 0; }
+.ev-secret-top { display: flex; align-items: flex-start; gap: 8px; }
+.ev-secret-top .ev-secret-head { flex: 1; min-width: 0; }
+.ev-secret-close { flex: none; width: 40px; height: 40px; margin: -6px -6px 0 0; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 999px; background: transparent; color: var(--secret); cursor: pointer; }
+.ev-secret-close:hover, .ev-secret-close:focus-visible { background: rgba(0, 0, 0, 0.06); background: color-mix(in srgb, var(--secret) 12%, transparent); }
 .ev-secret .ev-block { background: var(--surface-lowest); }
 /* ---- テーマ (イベントごとの色。ボタンの文字と色のコントラストは 4.5:1 以上を確かめた) ---- */
 .theme-pink { --accent: #b8336f; --accent-hover: #9a2a5d; --accent-text: #ffffff; --accent-soft: #fbe9f1; --accent-strong: #7a1d47; }
